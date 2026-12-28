@@ -33,7 +33,10 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
 
 
 def _get_pricing(model: str) -> dict[str, float]:
-    return MODEL_PRICING.get(model, MODEL_PRICING["_default"])
+    """Prices are known for Claude only. A model on your own server is recorded without a cost."""
+    if model in MODEL_PRICING:
+        return MODEL_PRICING[model]
+    return MODEL_PRICING["_default"] if model.startswith("claude") else {"input": 0.0, "output": 0.0}
 
 
 @dataclass

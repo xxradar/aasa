@@ -84,8 +84,8 @@ spec:
               memory: "128Mi"
               cpu: "100m"
             limits:
-              memory: "512Mi"
-              cpu: "500m"
+              memory: "2Gi"      # the PDF worker may use up to AASA_PDF_MEMORY_MB
+              cpu: "1"
 
       volumes:
         - name: results

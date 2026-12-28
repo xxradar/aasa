@@ -20,6 +20,7 @@ auth_log = logging.getLogger("auth.events")
 
 # ── Persist auth events to file on PVC ─────────────────────────────
 _log_path = os.path.join(os.path.dirname(settings.auth_db_path), "auth.log")
+os.makedirs(os.path.dirname(_log_path) or ".", exist_ok=True)
 _file_handler = RotatingFileHandler(_log_path, maxBytes=5_000_000, backupCount=3)
 _file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
 auth_log.addHandler(_file_handler)
@@ -119,9 +120,11 @@ async def me(request: Request):
 
 @auth_router.get("/users")
 async def list_users(request: Request):
-    """List all registered users (requires authentication)."""
-    from .dependencies import require_auth
+    """List all registered users (owner only)."""
+    from .dependencies import is_owner, require_auth
     caller = require_auth(request)
+    if not is_owner(caller):
+        raise HTTPException(status_code=403, detail="Only the first account can manage users")
 
     db = get_db()
     users = db.get_all()
@@ -136,9 +139,11 @@ async def list_users(request: Request):
 
 @auth_router.delete("/users/{user_id}")
 async def delete_user(user_id: int, request: Request):
-    """Delete a user by ID (requires authentication, cannot delete self)."""
-    from .dependencies import require_auth
+    """Delete a user by ID (owner only, cannot delete self)."""
+    from .dependencies import is_owner, require_auth
     caller = require_auth(request)
+    if not is_owner(caller):
+        raise HTTPException(status_code=403, detail="Only the first account can manage users")
 
     if caller.id == user_id:
         raise HTTPException(status_code=400, detail="Cannot delete yourself")

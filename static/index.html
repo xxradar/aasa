@@ -224,6 +224,39 @@
   .demo-progress { width: 120px; height: 4px; background: var(--bg3); border-radius: 2px; overflow: hidden; }
   .demo-progress .fill { height: 100%; background: var(--purple); border-radius: 2px; transition: width 0.3s; }
 
+  /* Judge and agent activity */
+  .panel { background: var(--bg2); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 18px 20px; margin-bottom: 20px; }
+  .panel h3 { font-size: 14px; margin-bottom: 6px; }
+  .panel p, .panel li { color: var(--fg2); font-size: 13px; line-height: 1.6; }
+  .panel pre { background: var(--bg); padding: 12px; border-radius: 4px; font-family: var(--mono); font-size: 12px; overflow-x: auto; margin: 10px 0; color: var(--fg2); }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin: 16px 0; }
+  .fields label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--fg2); }
+  .fields input, .fields select { padding: 9px 10px; background: var(--bg); border: 1px solid var(--bg3); color: var(--fg); border-radius: 4px; font-family: var(--font); font-size: 13px; width: 100%; }
+  .fields input:focus, .fields select:focus { outline: none; border-color: var(--accent); }
+  .fields :disabled { opacity: 0.55; }
+  .btn-small { padding: 9px 16px; font-size: 12px; }
+  .btn-plain { background: var(--bg3); color: var(--fg); }
+  .btn-plain:hover { background: #374151; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .msg { font-size: 13px; color: var(--fg2); }
+  .msg.bad { color: #f87171; } .msg.good { color: var(--green); }
+  .judge-chip { font-size: 11px; color: var(--fg3); cursor: pointer; border: 1px solid var(--bg3); border-radius: 10px; padding: 2px 10px; background: none; font-family: var(--font); }
+  .judge-chip.off { color: var(--yellow); border-color: var(--yellow); }
+  .pill { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 11px; font-weight: bold; border: 1px solid currentColor; margin-left: 6px; }
+  .judge-box { margin-top: 10px; padding: 12px 14px; background: var(--bg); border-radius: 4px; font-size: 12.5px; line-height: 1.55; color: var(--fg2); }
+  .judge-box dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; }
+  .judge-box dt { color: var(--fg3); }
+  .judge-box dd { overflow-wrap: anywhere; }
+  .judge-box code { font-family: var(--mono); font-size: 11.5px; color: var(--fg); }
+  .differ { color: var(--yellow); margin-top: 8px; }
+  .trace-prompt { background: var(--bg2); border: 1px solid var(--bg3); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px; }
+  .trace-head { color: var(--fg3); font-size: 11px; margin-bottom: 8px; }
+  .trace-skill { font-size: 13px; padding: 8px 0; border-bottom: 1px solid var(--bg3); }
+  .trace-warn { color: var(--yellow); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+  .trace-call { display: grid; grid-template-columns: 96px 1fr; gap: 12px; padding: 9px 0; font-size: 13px; border-top: 1px solid var(--bg3); }
+  .trace-call code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+  .trace-why { color: var(--fg3); font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
+
   .footer { text-align: center; padding: 30px 0; color: var(--fg3); font-size: 11px; border-top: 1px solid var(--bg3); margin-top: 40px; }
 </style>
 </head>
@@ -239,6 +272,8 @@
     <button class="tab active" onclick="switchTab('scanner')">Scanner</button>
     <button class="tab" onclick="switchTab('history')">Scan History</button>
     <button class="tab" onclick="switchTab('rules')">Learned Rules</button>
+    <button class="tab" onclick="switchTab('activity')">Agent Activity</button>
+    <button class="tab" onclick="switchTab('judge')">LLM Judge</button>
     <button class="tab" onclick="switchTab('usage')">LLM Usage</button>
     <a href="/docs" target="_blank" style="margin-left: auto; padding: 10px 16px; font-size: 12px; color: var(--fg3);">OpenAPI Docs</a>
   </div>
@@ -248,6 +283,7 @@
     <div class="scan-type-switch">
       <button class="scan-type-btn active" onclick="setScanType('website')">Website Scan</button>
       <button class="scan-type-btn" onclick="setScanType('pdf')">PDF Scan</button>
+      <button class="scan-type-btn" onclick="setScanType('skill')">Skill Scan</button>
       <button class="scan-type-btn" onclick="setScanType('api')">API Scan</button>
     </div>
 
@@ -261,6 +297,7 @@
         <label>Depth: <input type="number" id="depth" value="2" min="0" max="5"></label>
         <label>Max Pages: <input type="number" id="maxPages" value="50" min="1" max="500"></label>
         <label><input type="checkbox" id="llmJudge" checked> LLM Judge</label>
+        <button class="judge-chip" onclick="switchTab('judge')"></button>
         <label><input type="checkbox" id="staticOnly"> Static Only</label>
         <label><input type="checkbox" id="excludeImages" checked> Exclude Images</label>
       </div>
@@ -271,11 +308,29 @@
       <div class="scan-form">
         <input type="url" id="pdfUrl" placeholder="https://example.com/document.pdf">
         <button class="btn btn-pdf" id="pdfScanBtn" onclick="startPdfScan()">Scan PDF</button>
+        <button class="btn btn-pdf" id="pdfFileBtn" onclick="pickFile('.pdf', 'pdfFileBtn', 'pdfLlmJudge')">Upload file</button>
       </div>
       <div class="options">
         <label><input type="checkbox" id="pdfLlmJudge"> AI Analysis (LLM Judge on extracted text)</label>
+        <button class="judge-chip" onclick="switchTab('judge')"></button>
         <p style="color: var(--fg3); font-size: 11px; margin-left: 8px;">
-          Static: hidden text, metadata, annotations, form fields, JS, XMP. AI: semantic injection, social engineering, context manipulation.
+          Static: text a person cannot see on the page, metadata, alt text, fields, scripts, attachments, earlier revisions. AI: semantic injection, social engineering, context manipulation.
+        </p>
+      </div>
+    </div>
+
+    <!-- Skill form -->
+    <div id="skillForm" class="hidden">
+      <div class="scan-form">
+        <input type="url" id="skillUrl" placeholder="https://site.com, https://github.com/owner/repo, or a SKILL.md / .zip address">
+        <button class="btn btn-primary" id="skillScanBtn" onclick="startSkillScan()">Scan Skills</button>
+        <button class="btn btn-primary" id="skillFileBtn" onclick="pickFile('.zip,.skill,.tgz,.gz,.md', 'skillFileBtn', 'skillLlmJudge')">Upload file</button>
+      </div>
+      <div class="options">
+        <label><input type="checkbox" id="skillLlmJudge"> AI Analysis (does the skill do what it says?)</label>
+        <button class="judge-chip" onclick="switchTab('judge')"></button>
+        <p style="color: var(--fg3); font-size: 11px; margin-left: 8px;">
+          Follows what SKILL.md runs, through scripts, bundled packages, bytecode and nested archives. Nothing is executed.
         </p>
       </div>
     </div>
@@ -292,7 +347,7 @@
         <p style="color: var(--fg3); font-size: 11px; margin-left: 8px;">
           Probes ~60 well-known paths: OpenAPI, Swagger, GraphQL, actuator, admin, debug, health, metrics.
           Enable "Probe endpoints" to test individual API endpoints from discovered specs for unauthenticated access.
-          Enable "LLM deep review" to have Claude analyze discovered specs for IDOR, auth gaps, and data exposure,
+          Enable "LLM deep review" to have the LLM judge analyze discovered specs for IDOR, auth gaps, and data exposure,
           plus review response bodies from probed endpoints.
         </p>
       </div>
@@ -313,6 +368,10 @@
       <div class="agentic-files hidden" id="agenticSection">
         <h2>Agentic Signal Files</h2>
         <div id="agenticFiles"></div>
+      </div>
+      <div class="agentic-files hidden" id="skillSection">
+        <h2>Agent Skills</h2>
+        <div id="skillList"></div>
       </div>
       <div class="llm-summary hidden" id="llmSummary"></div>
       <div class="findings-section">
@@ -364,6 +423,74 @@
     <div id="rulesContent"><div class="empty-state">Loading learned rules...</div></div>
   </div>
 
+  <!-- AGENT ACTIVITY TAB -->
+  <div class="tab-content" id="tab-activity">
+    <div class="panel">
+      <h3>Which tool calls does a skill account for?</h3>
+      <p>Joins recorded Claude Code activity with what the skill's files ask for. Nothing you load here is stored.</p>
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer;color:var(--accent);font-size:13px;">How to record activity</summary>
+        <pre>python skilltrace.py collect --out events.jsonl</pre>
+        <p>Run this in the AASA folder. It prints the settings to export in the shell that starts Claude Code. Prompts, answers and tool output are not recorded. Commands and file paths are.</p>
+      </details>
+      <div class="fields">
+        <label>Recorded events<input type="file" id="traceEvents" accept=".jsonl,.json,.log"></label>
+        <label>Skills folder<input type="file" id="traceSkills" webkitdirectory multiple></label>
+      </div>
+      <p style="font-size:12px;color:var(--fg3);margin-bottom:12px;">Skills are usually in <code>.claude/skills</code>. On a Mac, Cmd+Shift+. shows hidden folders. Without the folder, calls made under a skill stay "unknown".</p>
+      <div class="row">
+        <button class="btn btn-primary btn-small" id="traceBtn" onclick="runTrace()">Match</button>
+        <span class="msg" id="traceMsg"></span>
+      </div>
+    </div>
+    <div id="traceOut"></div>
+  </div>
+
+  <!-- JUDGE TAB -->
+  <div class="tab-content" id="tab-judge">
+    <div class="panel">
+      <h3>Judge now in use</h3>
+      <p id="judgeNow">Loading...</p>
+    </div>
+    <div class="panel" id="judgeForm">
+      <h3>Use your own model</h3>
+      <p>Any OpenAI-compatible server, for example Qwen behind LiteLLM. Scanned content is then sent there and not to Anthropic.</p>
+      <div class="fields">
+        <label>Server type
+          <select id="llmKind" onchange="llmKindChanged()">
+            <option value="4000">LiteLLM</option>
+            <option value="8000">vLLM</option>
+            <option value="11434">Ollama</option>
+            <option value="">Other</option>
+          </select>
+        </label>
+        <label>Address<input type="text" id="llmAddress" placeholder="spark or 192.168.1.20" autocomplete="off" spellcheck="false"></label>
+        <label>Port<input type="number" id="llmPort" min="1" max="65535" value="4000"></label>
+        <label>API key<input type="password" id="llmKey" autocomplete="new-password" placeholder="none"></label>
+      </div>
+      <div class="row">
+        <button class="btn btn-plain btn-small" id="llmConnect" onclick="llmConnect()">Connect</button>
+        <span class="msg" id="llmMsg"></span>
+      </div>
+      <div class="fields">
+        <label>Model<select id="llmModel" disabled><option value="">Connect first</option></select></label>
+        <label>Reasoning
+          <select id="llmThinking">
+            <option value="">Server default</option>
+            <option value="true">On (slower, finds more)</option>
+            <option value="false">Off</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary btn-small" id="llmSave" onclick="llmSave()">Save</button>
+        <button class="btn btn-plain btn-small" id="llmTest" onclick="llmTest()">Test the saved judge</button>
+        <button class="btn btn-plain btn-small" id="llmReset" onclick="llmReset()">Back to environment settings</button>
+        <span class="msg" id="llmSaveMsg"></span>
+      </div>
+    </div>
+  </div>
+
   <!-- USAGE TAB -->
   <div class="tab-content" id="tab-usage">
     <div id="usageSummary" style="margin-bottom: 20px;"></div>
@@ -390,7 +517,7 @@ let scanData = null;
 let scanType = 'website';
 let pollTimer = null;
 
-const PHASE_PCT = { queued: 5, crawling: 15, downloading_pdf: 15, discovering_apis: 30, analyzing: 40, analyzing_pdf: 40, llm_analysis: 70, learning_rules: 85, completed: 100 };
+const PHASE_PCT = { queued: 5, crawling: 15, collecting_skills: 20, downloading_pdf: 15, discovering_apis: 30, analyzing: 40, analyzing_pdf: 40, llm_analysis: 70, learning_rules: 85, completed: 100 };
 
 function switchTab(tab) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -400,6 +527,7 @@ function switchTab(tab) {
   if (tab === 'history') loadHistory();
   if (tab === 'rules') loadRules();
   if (tab === 'usage') loadUsage();
+  if (tab === 'judge') loadJudge();
 }
 
 function setScanType(type) {
@@ -408,6 +536,7 @@ function setScanType(type) {
   document.querySelector(`.scan-type-btn[onclick*="${type}"]`).classList.add('active');
   document.getElementById('websiteForm').classList.toggle('hidden', type !== 'website');
   document.getElementById('pdfForm').classList.toggle('hidden', type !== 'pdf');
+  document.getElementById('skillForm').classList.toggle('hidden', type !== 'skill');
   document.getElementById('apiForm').classList.toggle('hidden', type !== 'api');
 }
 
@@ -455,6 +584,7 @@ async function pollScan(scanId, btn, btnLabel) {
         queued: 'Queued...',
         crawling: 'Crawling pages...',
         downloading_pdf: 'Downloading PDF...',
+        collecting_skills: 'Collecting skills...',
         discovering_apis: 'Probing API endpoints...',
         analyzing: 'Running static analyzers...',
         analyzing_pdf: 'Analyzing PDF layers...',
@@ -463,7 +593,7 @@ async function pollScan(scanId, btn, btnLabel) {
         completed: 'Scan complete!',
       };
 
-      showStatus(phaseLabels[status] || `Status: ${status}`, status);
+      showStatus((phaseLabels[status] || `Status: ${status}`) + (status === 'llm_analysis' && data.progress ? ` ${data.progress}` : ''), status);
 
       if (status === 'completed') {
         clearInterval(pollTimer);
@@ -565,6 +695,251 @@ async function startPdfScan() {
   }
 }
 
+// ── Skill Scan and uploads (non-blocking) ──────────────────
+async function launch(btnId, request) {
+  const btn = document.getElementById(btnId);
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Analyzing...';
+  clearResults();
+  try {
+    const resp = await request();
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => ({}));
+      throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${resp.status}`);
+    }
+    const { scan_id } = await resp.json();
+    pollScan(scan_id, btn, label);
+  } catch (e) {
+    showStatus(`Error: ${e.message}`, 'queued');
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+function startSkillScan() {
+  const url = document.getElementById('skillUrl').value.trim();
+  if (!url) return;
+  launch('skillScanBtn', () => fetch('/api/v1/scan/skill', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ url, enable_llm_judge: document.getElementById('skillLlmJudge').checked }),
+  }));
+}
+
+function pickFile(accept, btnId, judgeId) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = accept;
+  input.onchange = () => {
+    const file = input.files[0];
+    if (!file) return;
+    const q = new URLSearchParams({ filename: file.name, enable_llm_judge: document.getElementById(judgeId).checked });
+    launch(btnId, () => fetch(`/api/v1/scan/upload?${q}`, { method: 'POST', body: file, headers: {'Content-Type': 'application/octet-stream'} }));
+  };
+  input.click();
+}
+
+const VERDICT_COLOR = { benign: '#00ff9d', malicious: '#ef4444', suspicious: '#f59e0b', review: '#eab308', incomplete: '#94a3b8', 'no findings': '#94a3b8' };
+
+function renderSkills(skills) {
+  const sec = document.getElementById('skillSection');
+  sec.classList.toggle('hidden', !skills || !skills.length);
+  const rank = ['malicious', 'suspicious', 'review', 'incomplete', 'no findings'];
+  document.getElementById('skillList').innerHTML = [...(skills || [])]
+    .sort((a, b) => rank.indexOf(a.verdict) - rank.indexOf(b.verdict))
+    .map(k => `
+      <div class="af-item">
+        <span class="af-name">${esc(k.name)}</span>
+        <span class="pill" style="color:${VERDICT_COLOR[k.verdict] || 'inherit'}">Rules: ${esc(k.verdict)}</span>
+        ${k.judge ? `<span class="pill" style="color:${VERDICT_COLOR[k.judge.verdict] || 'inherit'}">Judge: ${esc(k.judge.verdict)}</span>` : ''}
+        (${k.files.length} files, ${k.not_inspected.length ? k.not_inspected.length + ' not inspected' : 'all read'})
+        <div class="af-url">${esc(k.source)}</div>
+        ${k.reachable.length ? `<div class="af-url">Runs: ${k.reachable.slice(0, 5).map(esc).join('<br>')}${k.reachable.length > 5 ? `<br>and ${k.reachable.length - 5} more` : ''}</div>` : ''}
+        ${k.judge ? renderJudge(k) : ''}
+      </div>`).join('');
+}
+
+function renderJudge(k) {
+  const j = k.judge;
+  const bad = v => v === 'malicious' || v === 'suspicious';
+  const quotes = (j.evidence || []).filter(e => e && e.quote);
+  const row = (t, v) => v ? `<dt>${t}</dt><dd>${esc(String(v))}</dd>` : '';
+  let note = '';
+  if (bad(k.verdict) && !bad(j.verdict)) note = 'The rules flag this skill and the judge does not. Read the findings before trusting it: a judge can be talked round, and it misses files that are not there.';
+  if (!bad(k.verdict) && bad(j.verdict)) note = 'Only the judge flags this skill. Check its quotes by hand.';
+  return `<div class="judge-box">
+    <dl>
+      ${row('Says it does', j.purpose)}
+      ${row('Really does', j.behaviour)}
+      ${row('Difference', j.mismatch)}
+      ${row('Reason', j.reason)}
+      ${quotes.length ? `<dt>Quotes</dt><dd>${quotes.map(e => `<div><code>${esc(String(e.quote))}</code> <span style="color:${e.found ? 'var(--fg3)' : '#f87171'}">${esc(String(e.file || ''))}, ${e.found ? 'found in the skill' : 'NOT found in the skill'}</span></div>`).join('')}</dd>` : ''}
+      ${row('Model', [j.model, j.seconds ? `${j.seconds} s` : '', j.confidence != null ? `says it is ${Math.round(j.confidence * 100)}% sure` : ''].filter(Boolean).join(', '))}
+    </dl>
+    ${note ? `<div class="differ">${note}</div>` : ''}
+  </div>`;
+}
+
+// ── LLM Judge settings ─────────────────────────────────────
+const el = id => document.getElementById(id);
+let judge = null;
+
+function say(id, text, kind = '') { el(id).textContent = text; el(id).className = `msg ${kind}`; }
+
+async function call(url, method = 'GET', body) {
+  const r = await fetch(url, { method, headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : `HTTP ${r.status}`);
+  return d;
+}
+
+async function loadJudge(fill = true) {
+  try { judge = await call('/api/v1/llm'); } catch (e) { return; }
+  const server = judge.server || 'Anthropic';
+  const on = judge.configured && judge.enabled;
+  document.querySelectorAll('.judge-chip').forEach(c => {
+    c.textContent = on ? `Judge: ${judge.model}` : 'No judge set up';
+    c.title = on ? server : 'Set one up';
+    c.classList.toggle('off', !on);
+  });
+  el('judgeNow').textContent = !judge.enabled ? 'Switched off with AASA_LLM_JUDGE_ENABLED.' : !judge.configured ? 'None. Scans use the static rules only.'
+    : `${judge.model} on ${server}, set in the ${judge.chosen_in}. Judges up to ${judge.max_skills} skills per scan, most suspicious first.`;
+  document.querySelectorAll('#judgeForm input, #judgeForm select, #judgeForm button').forEach(x => x.disabled = !judge.may_change);
+  if (!judge.may_change) return say('llmMsg', 'Only the first account can change this, and only with login switched on.');
+  if (!fill) return;
+  say('llmMsg', ''); say('llmSaveMsg', '');
+  if (judge.server) {
+    const u = new URL(judge.server);
+    el('llmAddress').value = judge.server.startsWith('http://') && u.pathname === '/v1' ? u.hostname : judge.server;
+    el('llmPort').value = u.port;
+    el('llmKind').value = ['4000', '8000', '11434'].includes(u.port) ? u.port : '';
+    el('llmModel').innerHTML = `<option>${esc(judge.model)}</option>`;
+    el('llmKey').placeholder = judge.key_set ? 'stored, leave empty to keep' : 'none';
+  } else el('llmModel').disabled = true;
+  el('llmThinking').value = judge.thinking == null ? '' : String(judge.thinking);
+}
+
+function llmKindChanged() { if (el('llmKind').value) el('llmPort').value = el('llmKind').value; }
+
+function llmServer() {
+  const key = el('llmKey').value.trim();
+  return { address: el('llmAddress').value.trim(), port: parseInt(el('llmPort').value) || null, ...(key ? { api_key: key } : {}) };
+}
+
+async function busy(id, work) {
+  el(id).disabled = true;
+  try { await work(); } finally { el(id).disabled = false; }
+}
+
+function llmConnect() {
+  if (!el('llmAddress').value.trim()) return say('llmMsg', 'Fill in the address', 'bad');
+  return busy('llmConnect', async () => {
+    say('llmMsg', 'Connecting...');
+    try {
+      const { models } = await call('/api/v1/llm/models', 'POST', llmServer());
+      const now = el('llmModel').value;
+      el('llmModel').innerHTML = models.map(m => `<option>${esc(m)}</option>`).join('') || '<option value="">No models</option>';
+      el('llmModel').disabled = !models.length;
+      const best = models.includes(now) ? now : models.find(m => /qwen/i.test(m));
+      if (best) el('llmModel').value = best;
+      say('llmMsg', `Connected, ${models.length} model${models.length === 1 ? '' : 's'}`, 'good');
+    } catch (e) { say('llmMsg', e.message, 'bad'); }
+  });
+}
+
+function llmSave() {
+  const model = el('llmModel').value;
+  if (!model) return say('llmSaveMsg', 'Connect and choose a model first', 'bad');
+  const t = el('llmThinking').value;
+  return busy('llmSave', async () => {
+    try {
+      await call('/api/v1/llm', 'PUT', { ...llmServer(), model, thinking: t ? t === 'true' : null });
+      el('llmKey').value = '';
+      await loadJudge();
+      say('llmSaveMsg', 'Saved', 'good');
+    } catch (e) { say('llmSaveMsg', e.message, 'bad'); }
+  });
+}
+
+function llmTest() {
+  return busy('llmTest', async () => {
+    say('llmSaveMsg', 'Judging a small harmless skill. With reasoning on this can take a minute or more...');
+    try {
+      const r = await call('/api/v1/llm/test', 'POST');
+      say('llmSaveMsg', `${r.model} answered in ${r.seconds} s: ${r.verdict}${r.verdict === r.expected ? ', as it should' : `, but this skill is ${r.expected}`}`, r.verdict === r.expected ? 'good' : 'bad');
+    } catch (e) { say('llmSaveMsg', e.message, 'bad'); }
+  });
+}
+
+async function llmReset() {
+  if (!confirm('Forget the server and key saved here, and use the environment settings?')) return;
+  try { await call('/api/v1/llm', 'DELETE'); el('llmAddress').value = ''; await loadJudge(); say('llmSaveMsg', 'Done', 'good'); }
+  catch (e) { say('llmSaveMsg', e.message, 'bad'); }
+}
+
+// ── Agent Activity ─────────────────────────────────────────
+const LEVEL = {
+  'matched': ['#00ff9d', "a skill was active and its files ask for this"],
+  'active only': ['#f59e0b', "a skill was active, but its files do not mention this"],
+  'no skill': ['#94a3b8', 'no skill was active'],
+  'unknown': ['#eab308', 'cannot be tied to a request or compared'],
+};
+
+const readB64 = f => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1));
+  r.onerror = () => no(new Error(`Cannot read ${f.name}`));
+  r.readAsDataURL(f);
+});
+
+function runTrace() {
+  const ev = el('traceEvents').files[0];
+  if (!ev) return say('traceMsg', 'Choose the recorded events first', 'bad');
+  const files = [...el('traceSkills').files].filter(f => !/(^|\/)(\.git|\.DS_Store)(\/|$)/.test(f.webkitRelativePath));
+  if (files.reduce((n, f) => n + f.size, ev.size) > 50e6) return say('traceMsg', 'Together larger than 50 MB. Choose a smaller skills folder.', 'bad');
+  return busy('traceBtn', async () => {
+    say('traceMsg', 'Matching...');
+    el('traceOut').innerHTML = '';
+    try {
+      const skills = await Promise.all(files.map(async f => ({ path: f.webkitRelativePath, modified: f.lastModified / 1000, b64: await readB64(f) })));
+      const d = await call('/api/v1/trace', 'POST', { events: await ev.text(), skills });
+      say('traceMsg', '');
+      renderTrace(d);
+    } catch (e) { say('traceMsg', e.message, 'bad'); }
+  });
+}
+
+function renderTrace(d) {
+  const count = l => d.calls.filter(c => c.level === l).length;
+  const prompts = [...new Set([...d.activations, ...d.calls].sort((a, b) => a.time < b.time ? -1 : 1).map(x => x.prompt))];
+  el('traceOut').innerHTML = `
+    <div class="summary">${Object.entries(LEVEL).map(([l, [color, text]]) => `
+      <div class="card"><div class="label">${l}</div><div class="value" style="color:${color}">${count(l)}</div><div style="font-size:11px;color:var(--fg3);margin-top:4px;">${text}</div></div>`).join('')}
+    </div>
+    ${prompts.map(p => {
+      const acts = d.activations.filter(a => a.prompt === p), calls = d.calls.filter(c => c.prompt === p), first = acts[0] || calls[0];
+      return `<div class="trace-prompt">
+        <div class="trace-head">${esc(new Date(first.time).toLocaleString())} · prompt ${esc(p.slice(0, 8))} · session ${esc(first.session.slice(0, 8))}</div>
+        ${acts.map(a => `<div class="trace-skill">Skill <strong style="color:var(--purple)">${esc(a.skill)}</strong>
+          ${a.verdict ? `<span class="pill" style="color:${VERDICT_COLOR[a.verdict] || 'inherit'}">Rules: ${esc(a.verdict)}</span>` : ''}
+          <span style="color:var(--fg3);font-size:12px;">started by ${esc(a.trigger || '?')}</span>
+          ${a.problem ? `<div class="trace-warn">Files cannot be compared: ${esc(a.problem)}</div>` : ''}
+          ${a.on_load.map(x => `<div class="trace-warn">Runs while the skill loads, Claude Code does not log it: ${esc(x)}</div>`).join('')}
+          ${a.silent_turns ? `<div class="trace-warn">${a.silent_turns} request${a.silent_turns > 1 ? 's' : ''} led to a tool call that left no event. A refused call looks like this.</div>` : ''}
+        </div>`).join('')}
+        ${calls.map(c => `<div class="trace-call"><div style="color:${LEVEL[c.level][0]};font-weight:600;">${c.level}</div><div>
+          <strong>${esc(c.tool)}</strong> <code>${esc(c.target)}</code> <span style="color:var(--fg3);font-size:12px;">${c.decision === 'accept' ? esc(c.result) : 'refused'}</span>
+          <div class="trace-why">${esc(c.why)}${c.asked_at ? `: ${esc(c.asked_at)}` : ''}${c.skill ? ` (${esc(c.skill)})` : ''}</div>
+          ${c.not_visible.length ? `<div class="trace-warn">The script's code can ${esc(c.not_visible.join(', '))}. Whether it did is not logged.</div>` : ''}
+        </div></div>`).join('')}
+      </div>`;
+    }).join('') || '<div class="empty-state">No tool calls and no skills in these events.</div>'}
+    <p style="color:var(--fg3);font-size:12px;">"Matched" is not proof of cause: you may have asked for the same thing yourself, and prompts are not recorded.</p>`;
+}
+
+loadJudge(false);
+
 // ── API Scan (non-blocking) ────────────────────────────────
 async function startApiScan() {
   const url = document.getElementById('apiUrl').value.trim();
@@ -616,6 +991,7 @@ function renderResults(data) {
     <div class="card"><div class="label">Findings</div><div class="value">${s.total_findings}</div></div>
     <div class="card"><div class="label">Critical</div><div class="value" style="color:#ef4444">${s.critical_count}</div></div>
     <div class="card"><div class="label">High</div><div class="value" style="color:#f59e0b">${s.high_count}</div></div>
+    <div class="card"><div class="label">Skills</div><div class="value" style="color:#a855f7">${s.skills_found ?? 0}</div></div>
     <div class="card"><div class="label">Agentic Files</div><div class="value" style="color:#a855f7">${s.agentic_files_found}</div></div>
   `;
 
@@ -629,6 +1005,8 @@ function renderResults(data) {
       </div>
     `).join('');
   } else { agSec.classList.add('hidden'); }
+
+  renderSkills(data.skills);
 
   const llmEl = document.getElementById('llmSummary');
   if (data.llm_judge_analysis) {
@@ -662,7 +1040,7 @@ function setFilter(cat) {
 function renderFindings(findings) {
   const filtered = currentFilter === 'all' ? findings : findings.filter(f => f.category === currentFilter);
   const order = {critical: 0, high: 1, medium: 2, low: 3, info: 4};
-  filtered.sort((a, b) => (order[a.severity] || 5) - (order[b.severity] || 5));
+  filtered.sort((a, b) => (order[a.severity] ?? 5) - (order[b.severity] ?? 5));
 
   document.getElementById('findings').innerHTML = filtered.map(f => `
     <div class="finding ${f.severity}">
@@ -715,7 +1093,7 @@ async function loadHistory() {
       </table>
     `;
   } catch (e) {
-    container.innerHTML = `<div class="empty-state">Failed to load history: ${e.message}</div>`;
+    container.innerHTML = `<div class="empty-state">Failed to load history: ${esc(e.message)}</div>`;
   }
 }
 
@@ -736,7 +1114,7 @@ async function loadResult(filename) {
   } catch (e) { alert('Failed to load result: ' + e.message); }
 }
 
-function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`); }
 
 // Load a scan result by scan_id — searches in-memory first, then persisted results
 async function loadScanById(scanId) {
@@ -805,7 +1183,7 @@ async function loadRules() {
 
     renderRules();
   } catch (e) {
-    container.innerHTML = `<div class="empty-state">Failed to load rules: ${e.message}</div>`;
+    container.innerHTML = `<div class="empty-state">Failed to load rules: ${esc(e.message)}</div>`;
   }
 }
 
@@ -948,7 +1326,7 @@ async function testRule(ruleId) {
     } else {
       resultEl.innerHTML = `<span style="color:var(--fg3)">✗ No match</span>`;
     }
-  } catch (e) { resultEl.innerHTML = `<span style="color:var(--red)">Error: ${e.message}</span>`; }
+  } catch (e) { resultEl.innerHTML = `<span style="color:var(--red)">Error: ${esc(e.message)}</span>`; }
 }
 
 // ── LLM Usage ─────────────────────────────────────────────
@@ -957,7 +1335,7 @@ function fmtTokens(n) {
   if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
   return n.toString();
 }
-function fmtCost(c) { return '$' + c.toFixed(4); }
+function fmtCost(c) { return c ? '$' + c.toFixed(4) : '–'; }
 function fmtDuration(ms) {
   if (ms >= 60000) return (ms / 60000).toFixed(1) + 'm';
   if (ms >= 1000) return (ms / 1000).toFixed(1) + 's';
@@ -1067,7 +1445,7 @@ async function loadUsage() {
     ` : '<div class="empty-state">No LLM calls recorded yet. Run a scan with LLM Judge enabled.</div>';
 
   } catch (e) {
-    document.getElementById('usageLog').innerHTML = `<div class="empty-state">Failed to load usage: ${e.message}</div>`;
+    document.getElementById('usageLog').innerHTML = `<div class="empty-state">Failed to load usage: ${esc(e.message)}</div>`;
   }
 }
 
@@ -1184,7 +1562,7 @@ async function pollDemoScans() {
       const user = await resp.json();
       const bar = document.getElementById('userBar');
       if (bar) {
-        bar.innerHTML = `<span class="user-email">${user.email}</span><button class="btn-logout" onclick="doLogout()">Sign out</button>`;
+        bar.innerHTML = `<span class="user-email">${esc(user.email)}</span><button class="btn-logout" onclick="doLogout()">Sign out</button>`;
       }
     }
   } catch(e) { /* not authenticated or auth disabled */ }

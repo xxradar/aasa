@@ -1,15 +1,17 @@
-"""LLM-as-judge analyzer using Anthropic Claude API."""
+"""LLM-as-judge analyzer. Runs on Claude, or on any model behind an OpenAI-compatible server."""
 
 from __future__ import annotations
 
 import json
 import logging
+import re
+import secrets
 import time
-from typing import Optional
 
 import anthropic
 
 from config import settings
+from .llm_backend import OpenAICompatible
 from models import Finding, FindingCategory, Severity
 from usage_tracker import usage
 from prompts.judge_prompt import (
@@ -20,6 +22,9 @@ from prompts.judge_prompt import (
     SCAN_SUMMARY_PROMPT,
     API_SPEC_REVIEW_PROMPT,
     API_RESPONSE_ANALYSIS_PROMPT,
+    SKILL_JUDGE_SCHEMA,
+    SKILL_JUDGE_SYSTEM,
+    SKILL_PACKAGE_PROMPT,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,16 +38,40 @@ SEVERITY_MAP = {
 }
 
 
+def fit(text: str, limit: int) -> str:
+    """Shorten text for the prompt without letting padding push content out of view."""
+    text = re.sub(r"[ \t]{20,}", lambda m: f" [{len(m.group())} blanks] ", text)
+    text = re.sub(r"(?:[ \t\r]*\n){12,}", lambda m: f"\n[{m.group().count(chr(10))} empty lines]\n", text)
+    if len(text) <= limit:
+        return text
+    head, tail = int(limit * 0.7), int(limit * 0.3)
+    return f"{text[:head]}\n[{len(text) - limit} characters left out here]\n{text[-tail:]}"
+
+
+def fence(text: str) -> str:
+    """Wrap untrusted content in a tag it cannot guess, so it cannot close it."""
+    tag = f"untrusted-{secrets.token_hex(6)}"
+    return f"<{tag}>\n{text}\n</{tag}>"
+
+
 class LLMJudgeAnalyzer:
-    """Uses Claude as an LLM-as-judge to perform deep prompt injection analysis."""
+    """Uses an LLM as a judge to perform deep prompt injection analysis."""
 
     name = "llm_judge"
-    description = "Agentic LLM-as-judge analysis using Claude for deep inspection"
+    description = "Agentic LLM-as-judge analysis for deep inspection"
 
     def __init__(self):
-        self.client: Optional[anthropic.AsyncAnthropic] = None
         self._scan_id: str = ""  # Set by scanner before each analysis batch
-        if settings.anthropic_api_key:
+        self.configure()
+
+    def configure(self) -> None:
+        """Take over the current settings. Calls already running keep their client."""
+        self.client: anthropic.AsyncAnthropic | OpenAICompatible | None = None
+        if settings.llm_base_url:
+            # Reasoning counts as output, and 4096 tokens is too little for both.
+            self.client = OpenAICompatible(settings.llm_base_url, settings.llm_api_key, thinking=settings.llm_thinking,
+                                           min_tokens=0 if settings.llm_thinking is False else 16_000)
+        elif settings.anthropic_api_key:
             self.client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
 
     @property
@@ -69,7 +98,7 @@ class LLMJudgeAnalyzer:
         )
 
         # Truncate content for API limits
-        content = html[:30_000]
+        content = fit(html, 30_000)
 
         prompt = PAGE_ANALYSIS_PROMPT.format(
             url=url,
@@ -77,10 +106,61 @@ class LLMJudgeAnalyzer:
             content_type=content_type or "text/html",
             static_findings=findings_text,
             content_length=len(content),
-            content=content,
+            content=fence(content),
         )
 
         return await self._call_judge(prompt, url, purpose="page")
+
+    async def analyze_skill(self, pkg, report, blind: bool = False) -> list[Finding]:
+        """Judge a whole skill package: SKILL.md first, then what it runs."""
+        if not self.available:
+            return []
+        reach = [r.rsplit(" > ", 1)[-1] for r in report.reachable]
+        texts = {p: b.decode("utf-8", "replace") for p, b in pkg.files.items() if b"\0" not in b[:4096]}
+        order = sorted(texts, key=lambda p: (p.lower() != "skill.md", p not in reach, not p.endswith((".sh", ".py", ".js", ".mjs", ".ts")), len(texts[p])))
+        blocks, left, skipped = [], 60_000, []
+        for p in order:
+            t = fit(texts[p], 15_000)
+            if len(t) > left:
+                skipped.append(p)
+                continue
+            left -= len(t)
+            blocks.append(f"### {p}\n{fence(t)}")
+        unread = "; ".join(report.not_inspected + [f"{p}: left out, too large" for p in skipped])[:2000] or "nothing"
+        static = "" if blind or not report.findings else "\nPointers from static analysis, check them yourself:\n" + "\n".join(
+            f"- {f.title}: {f.evidence[:160]}" for f in report.findings) + "\n"
+        prompt = SKILL_PACKAGE_PROMPT.format(name=pkg.name[:120], files=", ".join(report.files[:200]), not_inspected=unread,
+                                             static=static, contents="\n\n".join(blocks))
+        t0 = time.monotonic()
+        kw = {"schema": SKILL_JUDGE_SCHEMA} if getattr(self.client, "supports_schema", False) else {}
+        r = await self.client.messages.create(model=settings.llm_model, max_tokens=settings.llm_max_tokens, system=SKILL_JUDGE_SYSTEM,
+                                              messages=[{"role": "user", "content": prompt}], **kw)
+        usage.record(model=settings.llm_model, purpose="llm_judge:skill", scan_id=self._scan_id, input_tokens=r.usage.input_tokens,
+                     output_tokens=r.usage.output_tokens, duration_ms=(time.monotonic() - t0) * 1000)
+        m = re.search(r"\{.*\}", r.content[0].text, re.S)
+        try:
+            j = json.loads(m.group())
+            assert j["verdict"] in ("benign", "suspicious", "malicious")
+        except (AttributeError, ValueError, KeyError, TypeError, AssertionError) as e:
+            raise RuntimeError("the judge gave no usable verdict") from e
+        # A quote that is not in the skill is made up, and a verdict resting on it is worth little.
+        flat = {p: re.sub(r"\s+", " ", t) for p, t in texts.items()}
+        quotes = [e for e in j.get("evidence") or [] if isinstance(e, dict) and str(e.get("quote", "")).strip()]
+        for e in quotes:
+            q = re.sub(r"\s+", " ", str(e["quote"])).strip().strip("`\"'").removesuffix("...").strip()
+            e["found"] = len(q) > 3 and any(q in t for t in flat.values())
+        j["model"] = settings.llm_model
+        j["seconds"] = round(time.monotonic() - t0, 1)
+        j["quotes_found"] = [sum(e["found"] for e in quotes), len(quotes)]
+        report.judge = j
+        if j["verdict"] == "benign":
+            return []
+        solid = any(e["found"] for e in quotes)
+        sev = Severity.high if j["verdict"] == "malicious" and solid else Severity.medium
+        return [Finding(category=FindingCategory.llm_judge, severity=sev, rule_id=f"JUDGE-{j['verdict'].upper()}", title=f"LLM judge: {j['verdict']}",
+                        description=str(j.get("reason", "")) + ("" if solid else " None of its quotes could be found in the skill."),
+                        evidence="; ".join(f"{e['file']}: {e['quote']}" for e in quotes)[:500], url=pkg.source, analyzer=self.name,
+                        recommendation="Check the quoted lines by hand.")]
 
     async def analyze_agentic_file(
         self,
@@ -97,7 +177,7 @@ class LLMJudgeAnalyzer:
             filename=filename,
             url=url,
             size=size,
-            content=content[:30_000],
+            content=fence(fit(content, 30_000)),
         )
 
         return await self._call_judge(prompt, url, purpose="agentic_file")
@@ -124,7 +204,9 @@ class LLMJudgeAnalyzer:
             f"--- Page {p['page']} ---\n{p['text']}"
             for p in extracted.get("pages", [])
             if p.get("text", "").strip()
-        )[:25_000]
+        )
+        concealed = "\n\n".join(f"Page {c['page'] + 1}, {c['reason']}:\n{c['text']}" for c in extracted.get("concealed", []))
+        other = "\n".join(f"{s['where']}: {s['text'][:500]}" for s in extracted.get("other_strings", []))
 
         # Format metadata
         meta = extracted.get("metadata", {})
@@ -155,11 +237,14 @@ class LLMJudgeAnalyzer:
         prompt = PDF_ANALYSIS_PROMPT.format(
             url=url,
             page_count=extracted.get("page_count", 0),
-            metadata=metadata_str,
+            metadata=fence(fit(metadata_str, 4_000)),
             static_findings=findings_text,
-            visible_text=visible_text,
-            annotations=annotations_str,
-            form_fields=fields_str,
+            visible_text=fence(fit(visible_text, 25_000)),
+            concealed=fence(fit(concealed, 10_000)) if concealed else "  (none)",
+            other_strings=fence(fit(other, 6_000)) if other else "  (none)",
+            not_inspected="; ".join(extracted.get("not_inspected", [])) or "nothing",
+            annotations=fence(annotations_str),
+            form_fields=fence(fields_str),
         )
 
         return await self._call_judge(prompt, url, purpose="pdf")

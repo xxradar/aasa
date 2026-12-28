@@ -5,7 +5,7 @@ LABEL description="Scan websites for indirect prompt injection and AI agent atta
 
 # System deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
+    curl tesseract-ocr tesseract-ocr-nld tesseract-ocr-fra tesseract-ocr-deu \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
