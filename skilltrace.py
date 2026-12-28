@@ -35,7 +35,7 @@ KEEP_EVENTS = {"skill_activated", "tool_decision", "tool_result", "api_request"}
 KEEP = {"event.name", "event.timestamp", "event.sequence", "session.id", "prompt.id", "request_id", "tool_use_id", "tool_name", "decision", "source", "decision_type",
         "decision_source", "success", "error_type", "skill.name", "skill.source", "skill.kind", "invocation_trigger", "plugin.name", "marketplace.name", "query_source",
         "permission_mode", "tool_source"}
-KEEP_INPUT = {"file_path", "path", "notebook_path", "command", "url", "skill"}
+KEEP_INPUT = {"file_path", "path", "notebook_path", "command", "url", "skill", "mcp_server_name", "mcp_tool_name"}
 _SECRET_TEXT = re.compile(
     r"(?i)(bearer\s+|basic\s+)[\w.~+/=-]{8,}|\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[abprs])[-_][\w-]{10,}|\bAKIA[A-Z0-9]{12,}|\beyJ[\w-]{10,}\.[\w-]+\.[\w-]*"
     r"|((?:api[_-]?key|token|secret|passw(?:or)?d|pwd)[\"']?\s*[=:]\s*)[^\s\"'&]{4,}|(://[^/\s:@]+:)[^/\s@]+(?=@)")
@@ -222,6 +222,15 @@ def match(k: Known, tool: str, inp: dict) -> tuple[str, str]:
         if hits and all(hits):                       # one asked-for command must not vouch for the rest of the line
             return f"{hits[0].file}:{hits[0].line}", script
         return "", script
+    if t := inp.get("mcp_tool_name"):
+        full = f"mcp__{inp.get('mcp_server_name', '')}__{t}"
+        names = [full] + ([t] if re.search(r"[_-]", t) else [])     # a bare "search" says too little
+        for f, b in k.pkg.files.items():
+            if f.lower().endswith(".md"):
+                for n, line in enumerate(b.decode("utf-8", "replace").splitlines(), 1):
+                    if any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", line) for x in names):
+                        return f"{f}:{n}", ""
+        return "", ""
     if inp.get("url"):
         u = inp["url"]
         e = next((e for e in k.expected if e.kind == "web" and (u == e.target or u.startswith(e.target.rstrip("/") + "/"))), None)
@@ -329,8 +338,11 @@ def analyze(events: list[dict], skills: dict[str, list[Known]]) -> tuple[list[Ac
     for d in (e for e in events if e.get("event.name") == "tool_decision" and e.get("tool_name") != "Skill"):
         r = results.get(d.get("tool_use_id"), {})
         inp = r.get("input") or d.get("input") or {}
+        tool = d.get("tool_name", "")
+        if inp.get("mcp_tool_name"):
+            tool = f"MCP {inp.get('mcp_server_name', '?')}/{inp['mcp_tool_name']}"
         target = inp.get("command") or inp.get("url") or inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or ""
-        c = Call(d.get("session.id", ""), d.get("prompt.id", ""), d.get("event.timestamp", ""), d.get("tool_name", ""), target, d.get("decision", ""),
+        c = Call(d.get("session.id", ""), d.get("prompt.id", ""), d.get("event.timestamp", ""), tool, target, d.get("decision", ""),
                  {"true": "ok", "false": "failed"}.get(str(r.get("success")).lower(), "no result"), "unknown")
         calls.append(c)
         req = api.get(d.get("request_id"))
@@ -346,7 +358,7 @@ def analyze(events: list[dict], skills: dict[str, list[Known]]) -> tuple[list[Ac
         if not k:
             c.why = f"skill was active, but {problem}"
             continue
-        if not target:
+        if not target and not inp.get("mcp_tool_name"):
             c.why = "skill was active, but the target was not logged"
             continue
         c.asked_at, script = match(k, c.tool, inp)
@@ -381,6 +393,8 @@ def show(acts: list[Activation], calls: list[Call]) -> str:
             out.append(f"              {c.why}{': ' + c.asked_at if c.asked_at else ''}{' (' + c.skill + ')' if c.skill else ''}")
             if c.not_visible:
                 out.append(f"              the script's code can {', '.join(c.not_visible)}. Whether it did is not logged.")
+    if calls:
+        out.append("\nTools called: " + ", ".join(f"{t} {n}" for t, n in Counter(c.tool for c in calls).most_common()))
     n = Counter(c.level for c in calls)
     out.append(f"\n{len(calls)} tool calls: " + ", ".join(f"{n[x]} {x}" for x in ("matched", "active only", "no skill", "unknown") if n[x]) if calls else "\nNo tool calls.")
     return "\n".join(out)

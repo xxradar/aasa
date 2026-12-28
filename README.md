@@ -118,7 +118,7 @@ Even `matched` is not proof of cause: the user may have asked for the same thing
 - A call refused by a deny rule may leave no event. The report counts requests that led to an unlogged call.
 - What a script does after it starts. The report lists what its code can do.
 
-**Privacy.** The collector listens on this machine only and stores a fixed list of fields. Prompts, answers, tool output, e-mail address and account IDs are dropped. Commands and file paths are kept, because matching needs them, and likely secrets in them are masked.
+**Privacy.** The collector listens on this machine only and stores a fixed list of fields. Prompts, answers, tool output, e-mail address and account IDs are dropped. Commands, file paths and the names of MCP servers and tools are kept, because matching needs them (what an MCP tool was given is not), and likely secrets in them are masked.
 
 ### LLM-as-Judge Guardrail
 

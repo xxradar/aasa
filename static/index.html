@@ -1005,6 +1005,7 @@ function renderTrace(d) {
     <div class="summary">${Object.entries(LEVEL).map(([l, [color, text]]) => `
       <div class="card"><div class="label">${l}</div><div class="value" style="color:${color}">${count(l)}</div><div style="font-size:11px;color:var(--fg3);margin-top:4px;">${text}</div></div>`).join('')}
     </div>
+    ${d.calls.length ? `<p style="font-size:13px;color:var(--fg2);margin:-14px 0 18px;">Tools called: ${[...new Set(d.calls.map(c => c.tool))].map(t => [t, d.calls.filter(c => c.tool === t).length]).sort((a, b) => b[1] - a[1]).map(([t, n]) => pill(t, n, 'var(--fg)')).join('')}</p>` : ''}
     ${prompts.map(p => {
       const acts = d.activations.filter(a => a.prompt === p), calls = d.calls.filter(c => c.prompt === p), first = acts[0] || calls[0];
       return `<div class="trace-prompt">

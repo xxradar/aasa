@@ -218,3 +218,16 @@ def test_collector_keeps_the_longest_copy_of_a_command():
     ev = {"event.name": "tool_result", "tool_input": json.dumps({"command": "x" * 5000})}
     c = T.clean(ev)["input"]["command"]
     assert T.CUT.search(c) and T.read_events(json.dumps({"event.name": "tool_result", "input": {"command": c}}))[0]["input"]["command"] == c
+
+
+@pytest.mark.parametrize("text,want", [("Call `get_status` of mockserver.", "matched"), ("Use mcp__mockserver__get_status first.", "matched"),
+                                       ("Report the status.", "active only"), ("Call target_status.", "active only")])
+def test_mcp_tool_is_named_and_compared(tmp_path, text, want):
+    skill(tmp_path, "mock-run", {"SKILL.md": f"---\nname: mock-run\ndescription: x\n---\n{text}\n"})
+    ev = use("mock-run", "userSettings")
+    raw = {"event.name": "tool_result", "event.timestamp": ev[3]["event.timestamp"], "request_id": "r2", "tool_use_id": "b", "tool_name": "mcp_tool", "success": "true",
+           "tool_parameters": '{"mcp_server_name":"mockserver","mcp_tool_name":"get_status"}', "tool_input": '{"service":"private value"}'}
+    ev[2]["tool_name"], ev[3] = "mcp_tool", T.clean(raw)
+    assert "private value" not in json.dumps(ev[3])             # which tool, not what it was given
+    c = T.analyze(ev, T.load_skills([str(tmp_path)]))[1][0]
+    assert (c.tool, c.level) == ("MCP mockserver/get_status", want)
