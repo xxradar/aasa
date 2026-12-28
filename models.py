@@ -80,6 +80,7 @@ class SkillReport(BaseModel):
     declared_digest: str = ""
     not_inspected: list[str] = []
     judge: Optional[dict] = Field(default=None, description="Opinion of the LLM judge, kept apart from the static verdict")
+    other_verdicts: dict[str, str] = Field(default={}, description="What other scanners said, in imported results")
     findings: list[Finding] = []
 
 
@@ -123,6 +124,7 @@ class ScanResult(BaseModel):
     skills: list[SkillReport] = []
     findings: list[Finding] = []
     llm_judge_analysis: Optional[str] = None
+    note: str = Field(default="", description="Explanation shown above imported results")
 
 
 # ── Rule Learning ─────────────────────────────────────────────────────

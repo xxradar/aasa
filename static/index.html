@@ -364,6 +364,7 @@
 
     <!-- Results -->
     <div id="results" class="hidden">
+      <div class="llm-summary hidden" id="scanNote" style="font-family:var(--mono);font-size:12px;overflow-x:auto;"></div>
       <div class="summary" id="summary"></div>
       <div class="agentic-files hidden" id="agenticSection">
         <h2>Agentic Signal Files</h2>
@@ -742,22 +743,30 @@ function pickFile(accept, btnId, judgeId) {
 
 const VERDICT_COLOR = { benign: '#00ff9d', malicious: '#ef4444', suspicious: '#f59e0b', review: '#eab308', incomplete: '#94a3b8', 'no findings': '#94a3b8' };
 
+const SHOW_FIRST = 50;   // long lists would push the findings out of sight
+let allSkills = false, allFindings = false;
+
+function moreButton(total, what) {
+  return total > SHOW_FIRST ? `<button class="btn btn-plain btn-small" onclick="all${what} = true; render${what}(scanData.${what.toLowerCase()})">Show all ${total}</button>` : '';
+}
+
 function renderSkills(skills) {
   const sec = document.getElementById('skillSection');
   sec.classList.toggle('hidden', !skills || !skills.length);
   const rank = ['malicious', 'suspicious', 'review', 'incomplete', 'no findings'];
-  document.getElementById('skillList').innerHTML = [...(skills || [])]
-    .sort((a, b) => rank.indexOf(a.verdict) - rank.indexOf(b.verdict))
+  const sorted = [...(skills || [])].sort((a, b) => rank.indexOf(a.verdict) - rank.indexOf(b.verdict));
+  document.getElementById('skillList').innerHTML = sorted.slice(0, allSkills ? undefined : SHOW_FIRST)
     .map(k => `
       <div class="af-item">
         <span class="af-name">${esc(k.name)}</span>
         <span class="pill" style="color:${VERDICT_COLOR[k.verdict] || 'inherit'}">Rules: ${esc(k.verdict)}</span>
         ${k.judge ? `<span class="pill" style="color:${VERDICT_COLOR[k.judge.verdict] || 'inherit'}">Judge: ${esc(k.judge.verdict)}</span>` : ''}
         (${k.files.length} files, ${k.not_inspected.length ? k.not_inspected.length + ' not inspected' : 'all read'})
+        ${Object.entries(k.other_verdicts || {}).map(([n, v]) => `<span class="pill" style="color:var(--fg2);font-weight:normal">${esc(n)}: ${esc(v)}</span>`).join('')}
         <div class="af-url">${esc(k.source)}</div>
         ${k.reachable.length ? `<div class="af-url">Runs: ${k.reachable.slice(0, 5).map(esc).join('<br>')}${k.reachable.length > 5 ? `<br>and ${k.reachable.length - 5} more` : ''}</div>` : ''}
         ${k.judge ? renderJudge(k) : ''}
-      </div>`).join('');
+      </div>`).join('') + (allSkills ? '' : moreButton(sorted.length, 'Skills'));
 }
 
 function renderJudge(k) {
@@ -1006,7 +1015,11 @@ function renderResults(data) {
     `).join('');
   } else { agSec.classList.add('hidden'); }
 
+  allSkills = false;
+  allFindings = false;
   renderSkills(data.skills);
+  document.getElementById('scanNote').textContent = data.note || '';
+  document.getElementById('scanNote').classList.toggle('hidden', !data.note);
 
   const llmEl = document.getElementById('llmSummary');
   if (data.llm_judge_analysis) {
@@ -1042,7 +1055,7 @@ function renderFindings(findings) {
   const order = {critical: 0, high: 1, medium: 2, low: 3, info: 4};
   filtered.sort((a, b) => (order[a.severity] ?? 5) - (order[b.severity] ?? 5));
 
-  document.getElementById('findings').innerHTML = filtered.map(f => `
+  document.getElementById('findings').innerHTML = filtered.slice(0, allFindings ? undefined : SHOW_FIRST).map(f => `
     <div class="finding ${f.severity}">
       <div class="f-header">
         <span class="f-title">${esc(f.title)}</span>
@@ -1053,7 +1066,7 @@ function renderFindings(findings) {
       ${f.evidence ? `<div class="f-evidence">${esc(f.evidence)}</div>` : ''}
       ${f.recommendation ? `<div class="f-fix">→ ${esc(f.recommendation)}</div>` : ''}
     </div>
-  `).join('');
+  `).join('') + (allFindings ? '' : moreButton(filtered.length, 'Findings'));
 }
 
 // ── Scan History ───────────────────────────────────────────
