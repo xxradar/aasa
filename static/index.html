@@ -243,6 +243,20 @@
   .judge-chip { font-size: 11px; color: var(--fg3); cursor: pointer; border: 1px solid var(--bg3); border-radius: 10px; padding: 2px 10px; background: none; font-family: var(--font); }
   .judge-chip.off { color: var(--yellow); border-color: var(--yellow); }
   .pill { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 11px; font-weight: bold; border: 1px solid currentColor; margin-left: 6px; }
+  .section > summary, .skill > summary { cursor: pointer; list-style: none; }
+  .section > summary::-webkit-details-marker, .skill > summary::-webkit-details-marker { display: none; }
+  .section > summary h2 { display: inline; font-size: 16px; color: var(--fg2); }
+  .section > summary::before, .skill > summary::before { content: '▸'; display: inline-block; width: 16px; color: var(--fg3); }
+  .section[open] > summary::before, .skill[open] > summary::before { content: '▾'; }
+  .section > summary { margin-bottom: 14px; }
+  .section > summary:focus-visible, .skill > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .skill { padding: 9px 14px; margin-bottom: 6px; }
+  .skill > summary { font-size: 13px; line-height: 1.9; }
+  .skill > summary:hover .af-name { text-decoration: underline; }
+  .skill-body { padding: 8px 0 4px 16px; }
+  .skill-finding { font-size: 12.5px; padding: 6px 0; border-top: 1px solid var(--bg3); overflow-wrap: anywhere; color: var(--fg2); }
+  .skill-finding code { font-family: var(--mono); font-size: 11.5px; color: var(--fg3); }
+  .bar-label { font-size: 12px; color: var(--fg3); align-self: center; }
   .judge-box { margin-top: 10px; padding: 12px 14px; background: var(--bg); border-radius: 4px; font-size: 12.5px; line-height: 1.55; color: var(--fg2); }
   .judge-box dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; }
   .judge-box dt { color: var(--fg3); }
@@ -366,20 +380,25 @@
     <div id="results" class="hidden">
       <div class="llm-summary hidden" id="scanNote" style="font-family:var(--mono);font-size:12px;overflow-x:auto;"></div>
       <div class="summary" id="summary"></div>
-      <div class="agentic-files hidden" id="agenticSection">
-        <h2>Agentic Signal Files</h2>
+      <details open class="section agentic-files hidden" id="agenticSection">
+        <summary><h2>Agentic Signal Files</h2></summary>
         <div id="agenticFiles"></div>
-      </div>
-      <div class="agentic-files hidden" id="skillSection">
-        <h2>Agent Skills</h2>
+      </details>
+      <div class="filter-bar hidden" id="scannerBar"></div>
+      <details open class="section agentic-files hidden" id="skillSection">
+        <summary><h2>Agent Skills <span class="dedup-info" id="skillCount"></span></h2></summary>
+        <div class="row" style="margin-bottom:10px;">
+          <button class="btn btn-plain btn-small" onclick="openSkills(true)">Open all</button>
+          <button class="btn btn-plain btn-small" onclick="openSkills(false)">Close all</button>
+        </div>
         <div id="skillList"></div>
-      </div>
+      </details>
       <div class="llm-summary hidden" id="llmSummary"></div>
-      <div class="findings-section">
-        <h2>Findings <span class="dedup-info" id="dedupInfo"></span></h2>
+      <details open class="section findings-section">
+        <summary><h2>Findings <span class="dedup-info" id="dedupInfo"></span></h2></summary>
         <div class="filter-bar" id="filterBar"></div>
         <div id="findings"></div>
-      </div>
+      </details>
     </div>
   </div>
 
@@ -516,6 +535,7 @@
 let currentFilter = 'all';
 let scanData = null;
 let scanType = 'website';
+const shown = {};
 let pollTimer = null;
 
 const PHASE_PCT = { queued: 5, crawling: 15, collecting_skills: 20, downloading_pdf: 15, discovering_apis: 30, analyzing: 40, analyzing_pdf: 40, llm_analysis: 70, learning_rules: 85, completed: 100 };
@@ -539,10 +559,27 @@ function setScanType(type) {
   document.getElementById('pdfForm').classList.toggle('hidden', type !== 'pdf');
   document.getElementById('skillForm').classList.toggle('hidden', type !== 'skill');
   document.getElementById('apiForm').classList.toggle('hidden', type !== 'api');
+  // Each scan type keeps its own last result
+  if (shown[type]) renderResults(shown[type]);
+  else { scanData = null; document.getElementById('results').classList.add('hidden'); }
 }
 
 // ── Async Polling ──────────────────────────────────────────
+function kindOf(d) {
+  if (d.kind) return d.kind;                      // results from before this field existed
+  if ((d.skills || []).length && !(d.pages || []).length) return 'skill';
+  if (!(d.pages || []).length && (/\.pdf($|[?#])/i.test(d.target_url) || d.findings.some(f => f.analyzer === 'pdf_analyzer'))) return 'pdf';
+  return 'website';
+}
+
+function openResult(d) {
+  shown[kindOf(d)] = d;
+  switchTab('scanner');
+  setScanType(kindOf(d));
+}
+
 function clearResults() {
+  delete shown[scanType];
   document.getElementById('results').classList.add('hidden');
   document.getElementById('summary').innerHTML = '';
   document.getElementById('findings').innerHTML = '';
@@ -600,8 +637,8 @@ async function pollScan(scanId, btn, btnLabel) {
         clearInterval(pollTimer);
         pollTimer = null;
         hideStatus();
-        scanData = data;
-        renderResults(data);
+        shown[kindOf(data)] = data;
+        if (scanType === kindOf(data)) renderResults(data);
         btn.disabled = false;
         btn.textContent = btnLabel;
         return;
@@ -750,23 +787,64 @@ function moreButton(total, what) {
   return total > SHOW_FIRST ? `<button class="btn btn-plain btn-small" onclick="all${what} = true; render${what}(scanData.${what.toLowerCase()})">Show all ${total}</button>` : '';
 }
 
+const isBad = v => v === 'malicious' || v === 'suspicious';
+const FLAGGED = /^(malicious|suspicious|high|critical|high or worse|error|fail)$/;
+const OTHERS_LIMIT = { Cisco: 'high or critical', Lacework: 'error level' };
+let scanner = 'all';
+
+// Who looked at these skills, and which ones did each flag?
+function flaggedBy(k, who) {
+  if (who === 'all') return true;
+  if (who === 'AASA rules') return isBad(k.verdict);
+  if (who === 'LLM judge') return isBad((k.judge || {}).verdict);
+  return FLAGGED.test((k.other_verdicts || {})[who] || '');
+}
+
+function scannersOf(skills) {
+  return ['AASA rules', ...(skills.some(k => k.judge) ? ['LLM judge'] : []), ...new Set(skills.flatMap(k => Object.keys(k.other_verdicts || {})))];
+}
+
+function renderScannerBar(skills) {
+  const names = scannersOf(skills || []), bar = document.getElementById('scannerBar');
+  bar.classList.toggle('hidden', !skills || !skills.length || names.length < 2);
+  bar.innerHTML = `<span class="bar-label">Flagged by:</span>` + ['all', ...names].map(n =>
+    `<button class="${n === scanner ? 'active' : ''}" title="${esc(OTHERS_LIMIT[n] || '')}" onclick="setScanner(this.dataset.n)" data-n="${esc(n)}">${n === 'all' ? 'Show everything' : esc(n)} (${skills.filter(k => flaggedBy(k, n)).length})</button>`).join('');
+}
+
+function setScanner(name) {
+  scanner = name;
+  allSkills = allFindings = false;
+  currentFilter = 'all';
+  renderScannerBar(scanData.skills);
+  renderSkills(scanData.skills);
+  renderFilterBar();
+  renderFindings(scanData.findings);
+}
+
+function openSkills(open) { document.querySelectorAll('#skillList details').forEach(d => d.open = open); }
+
+function pill(name, v, color) { return `<span class="pill" style="color:${color}">${esc(name)}: ${esc(v)}</span>`; }
+
 function renderSkills(skills) {
-  const sec = document.getElementById('skillSection');
-  sec.classList.toggle('hidden', !skills || !skills.length);
+  document.getElementById('skillSection').classList.toggle('hidden', !skills || !skills.length);
   const rank = ['malicious', 'suspicious', 'review', 'incomplete', 'no findings'];
-  const sorted = [...(skills || [])].sort((a, b) => rank.indexOf(a.verdict) - rank.indexOf(b.verdict));
-  document.getElementById('skillList').innerHTML = sorted.slice(0, allSkills ? undefined : SHOW_FIRST)
+  const sorted = (skills || []).filter(k => flaggedBy(k, scanner)).sort((a, b) => rank.indexOf(a.verdict) - rank.indexOf(b.verdict));
+  document.getElementById('skillCount').textContent = scanner === 'all' ? `${sorted.length}` : `${sorted.length} of ${(skills || []).length}, flagged by ${scanner}`;
+  document.getElementById('skillList').innerHTML = (sorted.slice(0, allSkills ? undefined : SHOW_FIRST)
     .map(k => `
-      <div class="af-item">
-        <span class="af-name">${esc(k.name)}</span>
-        <span class="pill" style="color:${VERDICT_COLOR[k.verdict] || 'inherit'}">Rules: ${esc(k.verdict)}</span>
-        ${k.judge ? `<span class="pill" style="color:${VERDICT_COLOR[k.judge.verdict] || 'inherit'}">Judge: ${esc(k.judge.verdict)}</span>` : ''}
-        (${k.files.length} files, ${k.not_inspected.length ? k.not_inspected.length + ' not inspected' : 'all read'})
-        ${Object.entries(k.other_verdicts || {}).map(([n, v]) => `<span class="pill" style="color:var(--fg2);font-weight:normal">${esc(n)}: ${esc(v)}</span>`).join('')}
-        <div class="af-url">${esc(k.source)}</div>
-        ${k.reachable.length ? `<div class="af-url">Runs: ${k.reachable.slice(0, 5).map(esc).join('<br>')}${k.reachable.length > 5 ? `<br>and ${k.reachable.length - 5} more` : ''}</div>` : ''}
-        ${k.judge ? renderJudge(k) : ''}
-      </div>`).join('') + (allSkills ? '' : moreButton(sorted.length, 'Skills'));
+      <details class="af-item skill">
+        <summary><span class="af-name">${esc(k.name)}</span>
+          ${pill('Rules', k.verdict, VERDICT_COLOR[k.verdict] || 'inherit')}
+          ${k.judge ? pill('Judge', k.judge.verdict, VERDICT_COLOR[k.judge.verdict] || 'inherit') : ''}
+          ${Object.entries(k.other_verdicts || {}).map(([n, v]) => pill(n, v, FLAGGED.test(v) ? '#f59e0b' : 'var(--fg3)')).join('')}
+        </summary>
+        <div class="skill-body">
+          <div class="af-url">${esc(k.source)} · ${k.files.length} files, ${k.not_inspected.length ? k.not_inspected.length + ' not inspected' : 'all read'}</div>
+          ${k.reachable.length ? `<div class="af-url">Runs: ${k.reachable.slice(0, 5).map(esc).join('<br>')}${k.reachable.length > 5 ? `<br>and ${k.reachable.length - 5} more` : ''}</div>` : ''}
+          ${k.judge ? renderJudge(k) : ''}
+          ${k.findings.filter(f => f.analyzer !== 'llm_judge').map(f => `<div class="skill-finding"><strong>${esc(f.severity)}</strong> ${esc(f.title)}${f.evidence ? `<br><code>${esc(f.evidence.slice(0, 200))}</code>` : ''}</div>`).join('')}
+        </div>
+      </details>`).join('') || '<div class="empty-state" style="padding:20px;">No skill here was flagged by this scanner.</div>') + (allSkills ? '' : moreButton(sorted.length, 'Skills'));
 }
 
 function renderJudge(k) {
@@ -1015,8 +1093,10 @@ function renderResults(data) {
     `).join('');
   } else { agSec.classList.add('hidden'); }
 
-  allSkills = false;
-  allFindings = false;
+  scanData = data;
+  allSkills = allFindings = false;
+  scanner = currentFilter = 'all';
+  renderScannerBar(data.skills);
   renderSkills(data.skills);
   document.getElementById('scanNote').textContent = data.note || '';
   document.getElementById('scanNote').classList.toggle('hidden', !data.note);
@@ -1030,28 +1110,34 @@ function renderResults(data) {
   const dedupEl = document.getElementById('dedupInfo');
   dedupEl.textContent = '';
 
-  const categories = [...new Set(data.findings.map(f => f.category))];
-  document.getElementById('filterBar').innerHTML = `
-    <button class="active" onclick="setFilter('all')">All (${data.findings.length})</button>
-    ${categories.map(c => {
-      const count = data.findings.filter(f => f.category === c).length;
-      return `<button onclick="setFilter('${c}')">${c} (${count})</button>`;
-    }).join('')}
-  `;
-
+  renderFilterBar();
   renderFindings(data.findings);
+}
+
+// Findings of the chosen scanner. Of other scanners only verdicts are imported.
+function scannerFindings(findings) {
+  if (scanner === 'all') return findings;
+  if (scanner === 'AASA rules') return findings.filter(f => f.analyzer !== 'llm_judge');
+  if (scanner === 'LLM judge') return findings.filter(f => f.analyzer === 'llm_judge');
+  return [];
+}
+
+function renderFilterBar() {
+  const mine = scannerFindings(scanData.findings);
+  const button = (c, n) => `<button class="${currentFilter === c ? 'active' : ''}" onclick="setFilter(this.dataset.c)" data-c="${esc(c)}">${c === 'all' ? 'All' : esc(c)} (${n})</button>`;
+  document.getElementById('filterBar').innerHTML = button('all', mine.length) +
+    [...new Set(mine.map(f => f.category))].map(c => button(c, mine.filter(f => f.category === c).length)).join('');
 }
 
 function setFilter(cat) {
   currentFilter = cat;
-  document.querySelectorAll('.filter-bar button').forEach(b => {
-    b.classList.toggle('active', b.textContent.startsWith(cat === 'all' ? 'All' : cat));
-  });
-  if (scanData) renderFindings(scanData.findings);
+  allFindings = false;
+  renderFilterBar();
+  renderFindings(scanData.findings);
 }
 
 function renderFindings(findings) {
-  const filtered = currentFilter === 'all' ? findings : findings.filter(f => f.category === currentFilter);
+  const filtered = scannerFindings(findings).filter(f => currentFilter === 'all' || f.category === currentFilter);
   const order = {critical: 0, high: 1, medium: 2, low: 3, info: 4};
   filtered.sort((a, b) => (order[a.severity] ?? 5) - (order[b.severity] ?? 5));
 
@@ -1066,7 +1152,8 @@ function renderFindings(findings) {
       ${f.evidence ? `<div class="f-evidence">${esc(f.evidence)}</div>` : ''}
       ${f.recommendation ? `<div class="f-fix">→ ${esc(f.recommendation)}</div>` : ''}
     </div>
-  `).join('') + (allFindings ? '' : moreButton(filtered.length, 'Findings'));
+  `).join('') + (allFindings ? '' : moreButton(filtered.length, 'Findings'))
+    || `<div class="empty-state" style="padding:20px;">${['all', 'AASA rules', 'LLM judge'].includes(scanner) ? 'No findings.' : `Only the verdicts of ${esc(scanner)} were imported, not its findings.`}</div>`;
 }
 
 // ── Scan History ───────────────────────────────────────────
@@ -1121,9 +1208,7 @@ async function loadResult(filename) {
   try {
     const resp = await fetch(`/api/v1/results/${filename}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    scanData = await resp.json();
-    switchTab('scanner');
-    renderResults(scanData);
+    openResult(await resp.json());
   } catch (e) { alert('Failed to load result: ' + e.message); }
 }
 
@@ -1136,9 +1221,7 @@ async function loadScanById(scanId) {
   try {
     const resp = await fetch(`/api/v1/scan/${scanId}`);
     if (resp.ok) {
-      scanData = await resp.json();
-      switchTab('scanner');
-      renderResults(scanData);
+      openResult(await resp.json());
       return;
     }
   } catch (e) { /* fall through */ }

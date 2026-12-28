@@ -59,6 +59,7 @@ class Scanner:
                 started_at=datetime.now(timezone.utc),
             )
         self.llm_judge._scan_id = scan_id
+        result.kind = "website"
         result.status = "crawling"
 
         logger.info(f"[{scan_id}] Starting scan of {request.url}")
@@ -231,6 +232,7 @@ class Scanner:
                 started_at=datetime.now(timezone.utc),
             )
         self.llm_judge._scan_id = scan_id
+        result.kind = "api"
         result.status = "discovering_apis"
 
         # Pass LLM judge to API scanner if enabled
@@ -299,6 +301,7 @@ class Scanner:
             result: Optional pre-created ScanResult for live status tracking.
         """
         result = self._start_result(url, result)
+        result.kind = "pdf"
         result.status = "downloading_pdf"
         logger.info(f"[{result.scan_id}] PDF scan: downloading {url}")
         import httpx
@@ -324,6 +327,7 @@ class Scanner:
 
         result = self._start_result(url, result)
         scan_id = result.scan_id
+        result.kind = "pdf"
         result.status = "analyzing_pdf"
         page = CrawledPage(
             url=url,
@@ -405,6 +409,7 @@ class Scanner:
     ) -> ScanResult:
         """Scan agent skills behind a URL, or packages the caller already collected."""
         result = self._start_result(target, result)
+        result.kind = "skill"
         result.status = "collecting_skills"
         try:
             if packages is None:

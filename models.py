@@ -114,6 +114,7 @@ class ScanResult(BaseModel):
     """Full scan result."""
     scan_id: str
     target_url: str
+    kind: str = Field(default="", description="website | pdf | skill | api")
     started_at: datetime
     completed_at: Optional[datetime] = None
     status: str = "running"

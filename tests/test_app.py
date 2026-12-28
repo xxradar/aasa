@@ -36,10 +36,10 @@ def finish(c, scan_id):
 def test_upload_pdf_and_skill(client):
     r = client.post("/api/v1/scan/upload?filename=cv.pdf", content=pdf_cases.white_text())
     d = finish(client, r.json()["scan_id"])
-    assert d["summary"]["critical_count"] and d["summary"]["risk_score"] >= 75
+    assert d["summary"]["critical_count"] and d["summary"]["risk_score"] >= 75 and d["kind"] == "pdf"
     z = skill_cases.make_zip(skill_cases.ATTACKS["dropper"][0])
     d = finish(client, client.post("/api/v1/scan/upload?filename=x.skill", content=z).json()["scan_id"])
-    assert d["skills"][0]["verdict"] == "malicious" and d["summary"]["skills_found"] == 1
+    assert d["skills"][0]["verdict"] == "malicious" and d["summary"]["skills_found"] == 1 and d["kind"] == "skill"
 
 
 def test_upload_rejects_other_files(client):
