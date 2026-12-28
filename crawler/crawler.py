@@ -33,7 +33,7 @@ class Crawler:
     ):
         self.base_url = base_url.rstrip("/")
         self.base_domain = urlparse(base_url).netloc
-        self.max_depth = max_depth or settings.max_depth
+        self.max_depth = settings.max_depth if max_depth is None else max_depth  # 0 is a valid depth
         self.max_pages = max_pages or settings.max_pages
         self.exclude_images = exclude_images
         self.visited: set[str] = set()
@@ -108,7 +108,7 @@ class Crawler:
 
         # Handle PDFs — store raw bytes for PDF analyzer
         if "application/pdf" in content_type or normalized.lower().endswith(".pdf"):
-            self.pdf_contents[normalized] = resp.content[:5_000_000]  # up to 5MB
+            self.pdf_contents[normalized] = resp.content  # a cut-off PDF cannot be parsed
             page.content_type = "application/pdf"
             page.title = f"[PDF] {normalized.split('/')[-1]}"
             self.pages.append(page)

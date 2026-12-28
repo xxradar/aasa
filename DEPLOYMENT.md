@@ -5,7 +5,7 @@ Complete guide for deploying SENTINEL via Docker Compose or Kubernetes, includin
 ## Prerequisites
 
 - Docker Engine 24+ (or Docker Desktop)
-- An Anthropic API key (`sk-ant-...`) for the LLM-as-judge feature
+- *(Optional)* For the LLM judge: an Anthropic API key (`sk-ant-...`), or an OpenAI-compatible server such as LiteLLM
 - *(Optional)* GitHub and/or Google OAuth credentials for SSO login
 
 ## 1. Build the Image
@@ -30,11 +30,11 @@ docker push ghcr.io/yourorg/aasa:v0.1.0
 
 ```bash
 cp .env.example .env        # create from template
-# edit .env — at minimum set AASA_ANTHROPIC_API_KEY
+# edit .env, or choose the LLM judge later in the web UI
 docker compose up -d
 ```
 
-The UI is available at `http://localhost:6001`.
+The UI is available at `http://localhost:6001`, on this machine only. Set `AASA_BIND=0.0.0.0` to open it to the network. Register the first account before you do: it manages users and the LLM judge.
 
 ### Environment variables
 
@@ -42,13 +42,17 @@ All variables go in `.env` (or set them inline in `docker-compose.yml`). The `AA
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `AASA_ANTHROPIC_API_KEY` | Yes | — | Anthropic API key for LLM judge |
-| `AASA_LLM_MODEL` | No | `claude-sonnet-4-5-20250929` | Claude model |
+| `AASA_ANTHROPIC_API_KEY` | No | — | Anthropic API key for LLM judge |
+| `AASA_LLM_BASE_URL` | No | — | OpenAI-compatible server, e.g. `http://spark:4000/v1` for LiteLLM. Used instead of Anthropic |
+| `AASA_LLM_API_KEY` | No | — | Key for that server |
+| `AASA_LLM_THINKING` | No | *(server default)* | `true` or `false` |
+| `AASA_BIND` | No | `127.0.0.1` | Address the port opens on |
+| `AASA_LLM_MODEL` | No | `claude-sonnet-4-5-20250929` | Model name |
 | `AASA_LLM_JUDGE_ENABLED` | No | `true` | Enable LLM analysis |
 | `AASA_MAX_DEPTH` | No | `2` | Crawl depth |
 | `AASA_MAX_PAGES` | No | `50` | Max pages per scan |
 | `AASA_AUTH_ENABLED` | No | `true` | Enable authentication |
-| `AASA_SECRET_KEY` | If auth | `change-me-...` | JWT signing key — generate with `openssl rand -hex 32` |
+| `AASA_SECRET_KEY` | Recommended | *(generated)* | JWT signing key. Generate with `openssl rand -hex 32`. If unset, a random key is stored in the results directory |
 | `AASA_GITHUB_CLIENT_ID` | No | — | GitHub OAuth App Client ID |
 | `AASA_GITHUB_CLIENT_SECRET` | No | — | GitHub OAuth App Client Secret |
 | `AASA_GOOGLE_CLIENT_ID` | No | — | Google OAuth Client ID |

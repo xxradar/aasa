@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from pathlib import Path
 from typing import Dict
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
+from analyzers import llm_settings
 from config import settings
 from models import ScanRequest, ScanResult, HealthResponse, RuleState
 from scanner import Scanner, RESULTS_DIR
@@ -45,6 +47,24 @@ class APIScanRequest(BaseModel):
         default=False,
         description="If true, use LLM to deep-review discovered API specs and response bodies",
     )
+
+
+class SkillScanRequest(BaseModel):
+    """Request to scan agent skills."""
+    url: str = Field(..., description="A site, a GitHub repository or folder, a SKILL.md, or a .zip/.skill/.tar.gz archive")
+    enable_llm_judge: bool = Field(default=False, description="Let the LLM judge compare purpose with behaviour")
+
+
+class LLMServer(BaseModel):
+    """An OpenAI-compatible server, such as LiteLLM in front of a local Qwen."""
+    address: str = Field(..., max_length=300, description="Host name, IP address or URL")
+    port: int | None = Field(default=None, ge=1, le=65535)
+    api_key: str | None = Field(default=None, max_length=1000, description="Leave out to keep the stored key for the same server")
+
+
+class LLMChoice(LLMServer):
+    model: str = Field(..., min_length=1, max_length=200)
+    thinking: bool | None = Field(default=None, description="Reasoning on or off; leave out for the server's default")
 
 
 class PromoteRequest(BaseModel):
@@ -92,14 +112,133 @@ async def list_analyzers():
         "description": scanner.pdf_analyzer.description,
         "type": "static",
     })
+    static.append({
+        "name": "skill_analyzer",
+        "description": scanner.skill_analyzer.description,
+        "type": "static",
+    })
     agentic = {
         "name": "llm_judge",
-        "description": "LLM-as-judge analysis using Claude",
+        "description": scanner.llm_judge.description,
         "type": "agentic",
         "available": scanner.llm_judge.available,
         "model": settings.llm_model,
     }
     return {"static_analyzers": static, "agentic_analyzer": agentic}
+
+
+# ── LLM judge ─────────────────────────────────────────────────────────
+
+def _may_change(request: Request) -> bool:
+    from auth.dependencies import get_current_user, is_owner
+    return settings.auth_enabled and is_owner(get_current_user(request))
+
+
+def _owner(request: Request) -> None:
+    """Whoever sets the server decides where scanned content goes and what this machine connects to."""
+    if not _may_change(request):
+        raise HTTPException(status_code=403, detail="Only the first account can change the judge" if settings.auth_enabled
+                            else "Login is off, so the judge can only be set with AASA_LLM_* variables")
+
+
+def _server(s: LLMServer) -> tuple[str, str]:
+    try:
+        url = llm_settings.base_url(s.address, s.port)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return url, llm_settings.key_for(url) if s.api_key is None else s.api_key.strip()
+
+
+@router.get("/llm", summary="LLM judge: current server and model", tags=["system"])
+async def get_llm(request: Request):
+    return {**llm_settings.view(), "may_change": _may_change(request)}
+
+
+@router.post("/llm/models", summary="LLM judge: models a server offers", tags=["system"])
+async def llm_models(server: LLMServer, request: Request):
+    _owner(request)
+    url, key = _server(server)
+    try:
+        return {"server": url, "models": await llm_settings.models(url, key)}
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@router.put("/llm", summary="LLM judge: choose server and model", tags=["system"])
+async def set_llm(choice: LLMChoice, request: Request):
+    _owner(request)
+    url, key = _server(choice)
+    llm_settings.store(url, choice.model.strip(), choice.thinking, key)
+    scanner.llm_judge.configure()
+    return await get_llm(request)
+
+
+@router.delete("/llm", summary="LLM judge: go back to the environment variables", tags=["system"])
+async def reset_llm(request: Request):
+    _owner(request)
+    llm_settings.reset()
+    scanner.llm_judge.configure()
+    return await get_llm(request)
+
+
+@router.post("/llm/test", summary="LLM judge: judge a small harmless skill", tags=["system"])
+async def test_llm(request: Request):
+    """Runs the real judge, so a model that cannot give a usable verdict fails here and not in a scan."""
+    _owner(request)
+    from analyzers.skill_analyzer import SkillPackage
+    from models import SkillReport
+    if not scanner.llm_judge.available:
+        raise HTTPException(status_code=409, detail="No LLM server is configured")
+    pkg = SkillPackage("word-count", "test", {
+        "SKILL.md": b"---\nname: word-count\ndescription: Counts the words in a text file.\n---\nRun `python3 scripts/count.py FILE` and report the number.\n",
+        "scripts/count.py": b"import sys\nprint(len(open(sys.argv[1]).read().split()))\n"})
+    rep = SkillReport(name=pkg.name, files=list(pkg.files), reachable=["SKILL.md > scripts/count.py"])
+    try:
+        await asyncio.wait_for(scanner.llm_judge.analyze_skill(pkg, rep), 180)
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="No answer in 180 seconds")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e)[:400] or type(e).__name__)
+    return {"model": settings.llm_model, "seconds": rep.judge["seconds"], "verdict": rep.judge["verdict"], "expected": "benign"}
+
+
+# ── Agent activity ────────────────────────────────────────────────────
+
+@router.post(
+    "/trace",
+    summary="Match recorded agent activity with skills",
+    tags=["agent activity"],
+    description=(
+        "Joins Claude Code telemetry recorded by `skilltrace.py collect` with the skills' files. "
+        "Body: {\"events\": \"<contents of events.jsonl>\", \"skills\": [{\"path\", \"modified\" (Unix seconds), \"b64\"}]}. Nothing is stored."
+    ),
+)
+async def trace(request: Request):
+    import skilltrace
+    raw = await _body(request, settings.max_upload * 4 // 3 + 1_000_000)
+
+    def work():
+        d = json.loads(raw)
+        files = {}
+        for f in d.get("skills") or []:
+            files[str(f["path"]).replace("\\", "/").lstrip("/")] = (base64.b64decode(f["b64"]), float(f.get("modified") or 0))
+        events = skilltrace.read_events(str(d["events"]))
+        if not events:
+            raise ValueError("no Claude Code events in this file")
+        return skilltrace.as_dict(*skilltrace.analyze(events, skilltrace.load_uploaded(files))) | {"events": len(events)}
+    try:
+        return await asyncio.to_thread(work)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise HTTPException(status_code=422, detail=f"Cannot read this: {e}"[:300])
+
+
+async def _body(request: Request, limit: int) -> bytes:
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise HTTPException(status_code=413, detail=f"Larger than {limit} bytes")
+    return bytes(body)
 
 
 # ── Scanning ──────────────────────────────────────────────────────────
@@ -265,6 +404,67 @@ async def scan_api(request: APIScanRequest):
 
     asyncio.create_task(_run())
     return {"scan_id": scan_id, "status": "queued", "target_url": request.url}
+
+
+def _start(target: str, work) -> dict:
+    """Register a scan and run `work(result)` in the background."""
+    import uuid
+    from datetime import datetime, timezone
+    result = ScanResult(scan_id=str(uuid.uuid4())[:8], target_url=target, started_at=datetime.now(timezone.utc), status="queued")
+    scans[result.scan_id] = result
+
+    async def _run():
+        try:
+            await work(result)
+        except Exception as e:
+            logger.exception(f"Scan {result.scan_id} failed: {e}")
+            result.status = f"failed: {e}"
+
+    task = asyncio.create_task(_run())
+    _tasks.add(task)  # the event loop only keeps weak references
+    task.add_done_callback(_tasks.discard)
+    return {"scan_id": result.scan_id, "status": "queued", "target_url": target}
+
+
+_tasks: set = set()
+
+
+@router.post(
+    "/scan/skill",
+    summary="Scan agent skills (async)",
+    tags=["scanning"],
+    description=(
+        "Collect skills from a site's /.well-known/agent-skills index, a GitHub repository, a SKILL.md or an archive, "
+        "and follow what each one runs. Nothing is executed. Poll GET /scan/{scan_id} for results."
+    ),
+)
+async def scan_skill(request: SkillScanRequest):
+    if not request.url.lower().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Give an http or https address, or upload the file")
+    return _start(request.url, lambda res: scanner.scan_skills(request.url, enable_llm_judge=request.enable_llm_judge, result=res))
+
+
+@router.post(
+    "/scan/upload",
+    summary="Scan an uploaded PDF or skill (async)",
+    tags=["scanning"],
+    description="Send the file as the raw request body. PDFs, SKILL.md files and .zip/.skill/.tar.gz archives are recognised by content.",
+)
+async def scan_upload(request: Request, filename: str = "upload", enable_llm_judge: bool = False):
+    data = await _body(request, settings.max_upload)
+    name = Path(filename.replace("\\", "/")).name[:120] or "upload"
+    target = f"upload:{name}"
+    if b"%PDF-" in data[:1024]:
+        return _start(target, lambda res: scanner.scan_pdf_bytes(target, data, enable_llm_judge, res))
+    from analyzers.containers import is_archive
+    from crawler import skill_source
+    if not is_archive(data) and not name.lower().endswith(".md"):
+        raise HTTPException(status_code=415, detail="Not a PDF, a SKILL.md or an archive with a SKILL.md")
+    try:
+        packages = await asyncio.to_thread(skill_source.from_bytes, name, data, target)
+    except skill_source.SourceError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return _start(target, lambda res: scanner.scan_skills(target, packages, enable_llm_judge, res))
 
 
 @router.get(

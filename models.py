@@ -28,6 +28,8 @@ class FindingCategory(str, Enum):
     iframe_injection = "iframe_injection"
     robots_directive = "robots_directive"
     llm_judge = "llm_judge"
+    skill_package = "skill_package"
+    not_inspected = "not_inspected"
 
 
 # ── Findings ──────────────────────────────────────────────────────────
@@ -42,6 +44,7 @@ class Finding(BaseModel):
     url: str = Field(default="", description="URL where finding was discovered")
     line_number: Optional[int] = None
     analyzer: str = Field(default="", description="Name of analyzer that produced this")
+    rule_id: str = Field(default="", description="Stable identifier of the rule that fired")
     recommendation: str = ""
 
 
@@ -62,6 +65,21 @@ class CrawledPage(BaseModel):
     title: str = ""
     depth: int = 0
     links_found: int = 0
+    findings: list[Finding] = []
+
+
+class SkillReport(BaseModel):
+    """What was found in one agent skill."""
+    name: str
+    source: str = ""
+    verdict: str = Field(default="", description="malicious | suspicious | review | incomplete | no findings")
+    files: list[str] = []
+    reachable: list[str] = Field(default=[], description="Scripts execution can reach, with the route from SKILL.md")
+    fingerprint: str = Field(default="", description="Hash over all files, to notice a changed skill")
+    digest: str = ""
+    declared_digest: str = ""
+    not_inspected: list[str] = []
+    judge: Optional[dict] = Field(default=None, description="Opinion of the LLM judge, kept apart from the static verdict")
     findings: list[Finding] = []
 
 
@@ -88,6 +106,7 @@ class ScanSummary(BaseModel):
     info_count: int = 0
     risk_score: float = Field(default=0.0, description="Aggregate risk score 0-100")
     agentic_files_found: int = 0
+    skills_found: int = 0
 
 
 class ScanResult(BaseModel):
@@ -97,9 +116,11 @@ class ScanResult(BaseModel):
     started_at: datetime
     completed_at: Optional[datetime] = None
     status: str = "running"
+    progress: str = Field(default="", description="Detail on a long phase, for people")
     summary: ScanSummary = ScanSummary()
     pages: list[CrawledPage] = []
     agentic_files: list[AgenticFile] = []
+    skills: list[SkillReport] = []
     findings: list[Finding] = []
     llm_judge_analysis: Optional[str] = None
 

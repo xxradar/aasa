@@ -1,0 +1,2 @@
+{"session.id": "897eb494e18d", "event.name": "skill_activated", "event.timestamp": "2026-12-28T11:20:08.279Z", "event.sequence": 9, "prompt.id": "40ae90aadf48", "skill.name": "mock-load", "invocation_trigger": "user-slash", "skill.source": "projectSettings"}
+{"session.id": "897eb494e18d", "event.name": "api_request", "event.timestamp": "2026-12-28T11:20:09.498Z", "event.sequence": 10, "prompt.id": "40ae90aadf48", "request_id": "c830159bef7d", "query_source": "sdk", "skill.name": "mock-load"}

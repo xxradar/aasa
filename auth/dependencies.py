@@ -31,6 +31,11 @@ def get_current_user(request: Request) -> Optional[User]:
     return get_db().get_by_id(user_id)
 
 
+def is_owner(user: Optional[User]) -> bool:
+    """The first account is the owner. Anyone who can reach the page can register, so not every user is trusted."""
+    return user is not None and user.id == min((u.id for u in get_db().get_all()), default=None)
+
+
 def require_auth(request: Request) -> User:
     """Dependency that requires authentication. Raises 401 if not authenticated."""
     user = get_current_user(request)

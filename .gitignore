@@ -19,3 +19,9 @@ results/
 .idea/
 *.swp
 *.swo
+
+# Tests
+.pytest_cache/
+
+# Recorded agent activity
+events*.jsonl

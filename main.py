@@ -9,8 +9,10 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from config import settings
+from config import ensure_secret_key, settings
+from analyzers import llm_settings
 from api import router
+from api.routes import scanner
 from auth import auth_router, init_db, get_current_user
 
 
@@ -78,6 +80,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 async def lifespan(app: FastAPI):
     # Initialize auth database
     if settings.auth_enabled:
+        ensure_secret_key()
         init_db(settings.auth_db_path)
         logging.getLogger(__name__).info("Authentication enabled")
     else:
@@ -109,16 +112,21 @@ app = FastAPI(
 # Auth middleware must come before CORS
 app.add_middleware(AuthMiddleware)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if settings.cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials="*" not in settings.cors_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 # Auth routes (no /api/v1 prefix — top-level /auth/*)
 app.include_router(auth_router)
+
+# A judge chosen in the web UI goes before the environment
+llm_settings.load()
+scanner.llm_judge.configure()
 
 # API routes
 app.include_router(router, prefix="/api/v1")

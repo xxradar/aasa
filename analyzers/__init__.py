@@ -6,6 +6,7 @@ from .prompt_injection import PromptInjectionAnalyzer
 from .exfiltration import ExfiltrationAnalyzer
 from .markdown_injection import MarkdownInjectionAnalyzer
 from .pdf_analyzer import PDFAnalyzer
+from .skill_analyzer import SkillAnalyzer
 from .llm_judge import LLMJudgeAnalyzer
 from .learned_rules import LearnedRuleAnalyzer
 
@@ -31,6 +32,7 @@ __all__ = [
     "ExfiltrationAnalyzer",
     "MarkdownInjectionAnalyzer",
     "PDFAnalyzer",
+    "SkillAnalyzer",
     "LLMJudgeAnalyzer",
     "LearnedRuleAnalyzer",
     "ALL_STATIC_ANALYZERS",

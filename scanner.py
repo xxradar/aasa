@@ -15,10 +15,11 @@ from urllib.parse import urlparse
 
 from config import settings
 from models import (
-    ScanRequest, ScanResult, ScanSummary, CrawledPage, Finding, Severity,
+    ScanRequest, ScanResult, ScanSummary, CrawledPage, Finding, FindingCategory, Severity, SkillReport,
 )
-from crawler import Crawler, AgenticSignalScanner, APIDiscoveryScanner
-from analyzers import ALL_STATIC_ANALYZERS, PDFAnalyzer, LLMJudgeAnalyzer, LearnedRuleAnalyzer
+from crawler import Crawler, AgenticSignalScanner, APIDiscoveryScanner, skill_source
+from crawler.safe_fetch import fetch
+from analyzers import ALL_STATIC_ANALYZERS, PDFAnalyzer, SkillAnalyzer, LLMJudgeAnalyzer, LearnedRuleAnalyzer
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class Scanner:
         self.learned_rule_analyzer = LearnedRuleAnalyzer(rules_file=rules_file)
         self.static_analyzers.append(self.learned_rule_analyzer)
         self.pdf_analyzer = PDFAnalyzer()
+        self.skill_analyzer = SkillAnalyzer()
         self.llm_judge = LLMJudgeAnalyzer()
 
     async def scan(
@@ -72,11 +74,20 @@ class Scanner:
         api_scanner = APIDiscoveryScanner(request.url)
 
         # Run crawl, agentic file scan, and API discovery concurrently
-        pages, agentic_files, (api_endpoints, api_findings) = await asyncio.gather(
+        pages, agentic_files, (api_endpoints, api_findings), (packages, skill_problems, _) = await asyncio.gather(
             crawler.crawl(),
             agentic_scanner.scan(),
             api_scanner.discover(probe_endpoints=False),
+            skill_source.discover(request.url),
         )
+        # SKILL.md files that pages link to but no index lists
+        known = {p.source for p in packages}
+        for page in pages:
+            if page.status_code == 200 and page.url.lower().endswith("/skill.md") and page.url not in known:
+                try:
+                    packages += await skill_source.from_url(page.url)
+                except Exception as e:
+                    skill_problems.append(f"{page.url}: {e}")
 
         result.pages = pages
         result.agentic_files = agentic_files
@@ -97,6 +108,12 @@ class Scanner:
             self._run_static_analysis, scan_id, pages, agentic_files,
             crawler.page_contents, crawler.pdf_contents,
         )
+
+        result.skills = await self._analyze_skills(packages)
+        for report in result.skills:
+            all_findings.extend(report.findings)
+        if skill_problems:
+            all_findings.append(self._not_inspected(request.url, "skills", skill_problems))
 
         # Merge API discovery findings from Phase 1
         if api_findings:
@@ -143,6 +160,8 @@ class Scanner:
                 except Exception as e:
                     logger.error(f"LLM judge failed on {af.url}: {e}")
 
+            await self._judge_skills(packages, result.skills, all_findings)
+
             # Generate executive summary
             try:
                 result.llm_judge_analysis = await self.llm_judge.generate_summary(
@@ -167,7 +186,7 @@ class Scanner:
             f"({len(all_findings) - len(deduped)} duplicates removed)"
         )
         result.findings = deduped
-        result.summary = self._compute_summary(deduped, agentic_files, len(pages))
+        result.summary = self._compute_summary(deduped, agentic_files, len(pages), len(result.skills))
         result.completed_at = datetime.now(timezone.utc)
         result.status = "completed"
 
@@ -279,36 +298,32 @@ class Scanner:
             enable_llm_judge: If True, run LLM-as-judge analysis on extracted text.
             result: Optional pre-created ScanResult for live status tracking.
         """
-        import httpx
-        from analyzers.pdf_analyzer import extract_pdf_text
-
-        scan_id = result.scan_id if result else str(uuid.uuid4())[:8]
-        if result is None:
-            result = ScanResult(
-                scan_id=scan_id,
-                target_url=url,
-                started_at=datetime.now(timezone.utc),
-            )
-        self.llm_judge._scan_id = scan_id
+        result = self._start_result(url, result)
         result.status = "downloading_pdf"
-
-        logger.info(f"[{scan_id}] PDF scan: downloading {url}")
-
-        # Download PDF
+        logger.info(f"[{result.scan_id}] PDF scan: downloading {url}")
+        import httpx
         try:
-            async with httpx.AsyncClient(
-                timeout=30, follow_redirects=True, verify=False,
-                headers={"User-Agent": settings.user_agent},
-            ) as client:
-                resp = await client.get(url)
-                if resp.status_code != 200:
-                    result.status = f"failed: HTTP {resp.status_code}"
-                    return result
-                pdf_bytes = resp.content
+            async with httpx.AsyncClient(timeout=30, verify=False, headers={"User-Agent": settings.user_agent}) as client:
+                status, pdf_bytes, _, _ = await fetch(url, urlparse(url).netloc, limit=settings.max_upload, client=client)
+            if status != 200:
+                result.status = f"failed: HTTP {status}"
+                return result
         except Exception as e:
             result.status = f"failed: {e}"
             return result
+        if b"%PDF-" not in pdf_bytes[:1024]:
+            result.status = "failed: the address did not return a PDF"
+            return result
+        return await self.scan_pdf_bytes(url, pdf_bytes, enable_llm_judge, result)
 
+    async def scan_pdf_bytes(
+        self, url: str, pdf_bytes: bytes, enable_llm_judge: bool = False, result: ScanResult | None = None,
+    ) -> ScanResult:
+        """Scan a PDF already in memory. `url` only labels the findings."""
+        from analyzers.pdf_analyzer import extract_pdf_text
+
+        result = self._start_result(url, result)
+        scan_id = result.scan_id
         result.status = "analyzing_pdf"
         page = CrawledPage(
             url=url,
@@ -318,26 +333,20 @@ class Scanner:
             depth=0,
         )
 
-        # ── Phase 1: Static PDF analysis (CPU-bound → thread) ────────
-        raw_findings = await asyncio.to_thread(
-            self.pdf_analyzer.analyze_pdf, url, pdf_bytes
-        )
-        all_findings = list(raw_findings)
-
+        # ── Phase 1: Static PDF analysis (own process, awaited in a thread) ──
+        report = await asyncio.to_thread(self.pdf_analyzer.inspect_isolated, url, pdf_bytes)
+        raw_findings = report.findings
+        all_findings = list(raw_findings) + self.learned_rule_analyzer.analyze_text(url, report.all_text())
         logger.info(f"[{scan_id}] Static PDF analysis: {len(raw_findings)} findings")
 
         # ── Phase 2: LLM Judge on extracted text (optional) ──────────
-        if enable_llm_judge and self.llm_judge.available:
+        if enable_llm_judge and self.llm_judge.available and not report.error:
             result.status = "llm_analysis"
             logger.info(f"[{scan_id}] Running LLM judge on PDF text...")
-
-            # Extract text for LLM
-            extracted = extract_pdf_text(pdf_bytes)
-
             try:
                 llm_findings = await self.llm_judge.analyze_pdf_content(
                     url=url,
-                    extracted=extracted,
+                    extracted=extract_pdf_text(pdf_bytes, report),
                     static_findings=raw_findings,
                 )
                 all_findings.extend(llm_findings)
@@ -387,6 +396,88 @@ class Scanner:
         )
 
         self._save_results(result)
+        return result
+
+    # ── Skills ────────────────────────────────────────────────────────
+
+    async def scan_skills(
+        self, target: str, packages=None, enable_llm_judge: bool = False, result: ScanResult | None = None,
+    ) -> ScanResult:
+        """Scan agent skills behind a URL, or packages the caller already collected."""
+        result = self._start_result(target, result)
+        result.status = "collecting_skills"
+        try:
+            if packages is None:
+                packages = await skill_source.from_url(target)
+        except Exception as e:
+            result.status = f"failed: {e}"
+            return result
+
+        result.status = "analyzing"
+        result.skills = await self._analyze_skills(packages)
+        findings = [f for r in result.skills for f in r.findings]
+        if enable_llm_judge and self.llm_judge.available:
+            result.status = "llm_analysis"
+            await self._judge_skills(packages, result.skills, findings, result)
+        elif enable_llm_judge:
+            findings.append(self._not_inspected(target, "skills by the LLM judge", ["no LLM server is configured"]))
+        result.findings = self._dedup_findings(findings)
+        result.summary = self._compute_summary(result.findings, [], 0, len(result.skills))
+        result.completed_at = datetime.now(timezone.utc)
+        result.status = "completed"
+        logger.info(f"[{result.scan_id}] Skill scan complete: {len(result.skills)} skills, {len(result.findings)} findings")
+        self._save_results(result)
+        return result
+
+    async def _analyze_skills(self, packages) -> list[SkillReport]:
+        reports = await asyncio.to_thread(self.skill_analyzer.analyze_all, packages) if packages else []
+        for p, r in zip(packages, reports):
+            text = p.files.get("SKILL.md", b"").decode("utf-8", "replace")
+            r.findings.extend(self.learned_rule_analyzer.analyze_text(p.source, text))
+        return reports
+
+    async def _judge_skills(self, packages, reports, all_findings, result: ScanResult | None = None) -> None:
+        """The judge costs money, so the most suspicious skills go first and the rest are named."""
+        order = ["malicious", "suspicious", "review", "incomplete", "no findings"]
+        ranked = sorted(zip(packages, reports), key=lambda x: order.index(x[1].verdict))
+        todo, done, failed = ranked[:settings.llm_max_skills], 0, []
+        gate = asyncio.Semaphore(max(1, settings.llm_parallel))
+
+        async def judge(pkg, rep):
+            nonlocal done
+            async with gate:
+                try:
+                    found = await asyncio.wait_for(self.llm_judge.analyze_skill(pkg, rep), settings.llm_skill_timeout)
+                    rep.findings.extend(found)
+                    all_findings.extend(found)
+                except Exception as e:
+                    why = f"no answer in {settings.llm_skill_timeout} s" if isinstance(e, TimeoutError) else str(e) or type(e).__name__
+                    logger.error(f"LLM judge failed on {pkg.source}: {why}")
+                    failed.append(f"{pkg.name}: {why[:300]}")
+                done += 1
+                if result:
+                    result.progress = f"{done} of {len(todo)} skills judged"
+
+        if result:
+            result.progress = f"0 of {len(todo)} skills judged"
+        await asyncio.gather(*(judge(p, r) for p, r in todo))
+        if failed:
+            all_findings.append(self._not_inspected("", "skills by the LLM judge", failed))
+        rest = [p.name for p, _ in ranked[settings.llm_max_skills:]]
+        if rest:
+            all_findings.append(self._not_inspected("", "skills by the LLM judge", [f"{len(rest)} skills over the limit of {settings.llm_max_skills}"]))
+
+    @staticmethod
+    def _not_inspected(url: str, what: str, problems: list[str]) -> Finding:
+        return Finding(
+            category=FindingCategory.not_inspected, severity=Severity.low, rule_id="NOT-INSPECTED", title=f"Not inspected: {what}",
+            description="; ".join(problems[:10]) + (f" and {len(problems) - 10} more" if len(problems) > 10 else ""),
+            url=url, analyzer="scanner", recommendation="Do not read the absence of findings here as a clean result.")
+
+    def _start_result(self, target: str, result: ScanResult | None) -> ScanResult:
+        if result is None:
+            result = ScanResult(scan_id=str(uuid.uuid4())[:8], target_url=target, started_at=datetime.now(timezone.utc))
+        self.llm_judge._scan_id = result.scan_id
         return result
 
     def _run_static_analysis(
@@ -476,7 +567,10 @@ class Scanner:
 
             # Try pattern-based fingerprint first (best for cross-extraction dedup)
             pat_match = re.search(r"Pattern:\s*(.{10,50})", f.description or "")
-            if pat_match:
+            if f.rule_id:
+                ev = hashlib.md5(re.sub(r'\s+', '', (f.evidence or f.title).lower())[:200].encode()).hexdigest()[:12]
+                fp = f"{f.rule_id}|{f.url}|{ev}"
+            elif pat_match:
                 pat_key = pat_match.group(1).strip()
                 pat_hash = hashlib.md5(pat_key.encode()).hexdigest()[:12]
                 fp = f"{f.category.value}|{f.url}|pat:{pat_hash}"
@@ -497,7 +591,7 @@ class Scanner:
         return [entry[1] for entry in seen.values()]
 
     def _compute_summary(
-        self, findings: list[Finding], agentic_files, pages_crawled: int = 0
+        self, findings: list[Finding], agentic_files, pages_crawled: int = 0, skills: int = 0,
     ) -> ScanSummary:
         """Compute aggregate scan summary with risk score."""
         counts = {s: 0 for s in Severity}
@@ -518,6 +612,10 @@ class Scanner:
             else 40 + 60 * (1 - math.exp(-raw_score / 50)),
         )
 
+        # One critical finding is enough to stay away; it must not look like a low score.
+        floor = 75.0 if counts[Severity.critical] else 45.0 if counts[Severity.high] else 0.0
+        risk_score = max(risk_score, floor)
+
         return ScanSummary(
             total_pages_crawled=pages_crawled,
             total_findings=len(findings),
@@ -528,6 +626,7 @@ class Scanner:
             info_count=counts.get(Severity.info, 0),
             risk_score=round(risk_score, 1),
             agentic_files_found=len(agentic_files) if agentic_files else 0,
+            skills_found=skills,
         )
 
     def _save_results(self, result: ScanResult):
@@ -596,10 +695,9 @@ class Scanner:
         )
 
         try:
-            import anthropic
             import time as _time
             from usage_tracker import usage as _usage
-            client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+            client = self.llm_judge.client
             t0 = _time.monotonic()
             response = await client.messages.create(
                 model=settings.llm_model,
