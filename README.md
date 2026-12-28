@@ -108,6 +108,8 @@ python skilltrace.py report events.jsonl --skills .claude/skills ~/.claude/skill
 | `no skill` | The request is known and no skill was active |
 | `unknown` | The call cannot be tied to a request, or the skill's files are missing, changed since, or ambiguous |
 
+Skills of plugins are logged as `plugin:skill` and are looked up in `~/.claude/plugins`. Skills that an MCP server provides are not on disk, so calls made under them stay `unknown`. A call that Claude chose in the same reply that loaded the skill counts as `no skill`, because the skill had not been read yet.
+
 Even `matched` is not proof of cause: the user may have asked for the same thing, and prompts are not recorded.
 
 **What telemetry does not show** (measured with Claude Code 2.1.358). The report points these out:

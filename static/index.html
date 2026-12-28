@@ -456,8 +456,9 @@
       <div class="fields">
         <label>Recorded events<input type="file" id="traceEvents" accept=".jsonl,.json,.log"></label>
         <label>Skills folder<input type="file" id="traceSkills" webkitdirectory multiple></label>
+        <label>Plugins folder (optional)<input type="file" id="tracePlugins" webkitdirectory multiple></label>
       </div>
-      <p style="font-size:12px;color:var(--fg3);margin-bottom:12px;">Skills are usually in <code>.claude/skills</code>. On a Mac, Cmd+Shift+. shows hidden folders. Without the folder, calls made under a skill stay "unknown".</p>
+      <p style="font-size:12px;color:var(--fg3);margin-bottom:12px;">Skills are usually in <code>.claude/skills</code>, those of plugins in <code>~/.claude/plugins/synced</code> or <code>cache</code>. On a Mac, Cmd+Shift+. shows hidden folders. Without the folder, calls made under a skill stay "unknown".</p>
       <div class="row">
         <button class="btn btn-primary btn-small" id="traceBtn" onclick="runTrace()">Match</button>
         <span class="msg" id="traceMsg"></span>
@@ -983,13 +984,13 @@ const readB64 = f => new Promise((ok, no) => {
 function runTrace() {
   const ev = el('traceEvents').files[0];
   if (!ev) return say('traceMsg', 'Choose the recorded events first', 'bad');
-  const files = [...el('traceSkills').files].filter(f => !/(^|\/)(\.git|\.DS_Store)(\/|$)/.test(f.webkitRelativePath));
+  const files = [...el('traceSkills').files, ...el('tracePlugins').files].filter(f => !/(^|\/)(\.git|\.DS_Store)(\/|$)/.test(f.webkitRelativePath));
   if (files.reduce((n, f) => n + f.size, ev.size) > 50e6) return say('traceMsg', 'Together larger than 50 MB. Choose a smaller skills folder.', 'bad');
   return busy('traceBtn', async () => {
     say('traceMsg', 'Matching...');
     el('traceOut').innerHTML = '';
     try {
-      const skills = await Promise.all(files.map(async f => ({ path: f.webkitRelativePath, modified: f.lastModified / 1000, b64: await readB64(f) })));
+      const skills = await Promise.all(files.map(async f => ({ path: ([...el('tracePlugins').files].includes(f) ? 'plugins/' : '') + f.webkitRelativePath, modified: f.lastModified / 1000, b64: await readB64(f) })));
       const d = await call('/api/v1/trace', 'POST', { events: await ev.text(), skills });
       say('traceMsg', '');
       renderTrace(d);

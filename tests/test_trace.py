@@ -162,3 +162,59 @@ def test_collector(tmp_path):
     finally:
         p.terminate()
     assert json.loads(out.read_text()) == {"event.name": "skill_activated", "skill.name": "x"} and out.stat().st_mode & 0o077 == 0
+
+
+# ── Names from plugins and MCP servers ────────────────────────────────
+
+def use(name, origin, target="/w/mock/status.txt", same_reply=False):
+    """A skill is loaded in one request, a file is read in the next, or in the same one."""
+    t, req = "2026-12-28T12:00:0{}Z", "r1" if same_reply else "r2"
+    return [{"event.name": "tool_decision", "event.timestamp": t.format(1), "request_id": "r1", "tool_use_id": "a", "tool_name": "Skill", "decision": "accept"},
+            {"event.name": "skill_activated", "event.timestamp": t.format(1), "skill.name": name, "skill.source": origin},
+            {"event.name": "tool_decision", "event.timestamp": t.format(3), "request_id": req, "tool_use_id": "b", "tool_name": "Read", "decision": "accept"},
+            {"event.name": "tool_result", "event.timestamp": t.format(4), "request_id": req, "tool_use_id": "b", "tool_name": "Read", "success": "true", "input": {"file_path": target}},
+            {"event.name": "api_request", "event.timestamp": t.format(3), "request_id": req, **({} if same_reply else {"skill.name": name})}]
+
+
+def test_plugin_skill_binds_to_the_plugin_copy(tmp_path):
+    own, plug = tmp_path / "skills", tmp_path / "plugins" / "synced" / "tools" / "skills"
+    skill(own, "mock-status", {"SKILL.md": STATUS.replace("mock/status.txt", "other.txt")})
+    skill(plug, "mock-status", {"SKILL.md": STATUS})
+    both = T.load_skills([str(own), str(tmp_path / "plugins")])
+    acts, calls = T.analyze(use("tools:mock-status", "plugin"), both)
+    assert "plugins" in acts[0].folder and calls[0].level == "matched"
+    acts, calls = T.analyze(use("mock-status", "userSettings"), both)
+    assert "plugins" not in acts[0].folder and calls[0].level == "active only"
+    acts, calls = T.analyze(use("tools:mock-status", "plugin"), T.load_skills([str(own)]))   # not mistaken for your own copy
+    assert calls[0].level == "unknown" and "not from plugin tools" in calls[0].why
+
+
+def test_mcp_skill_is_not_compared(skills):
+    acts, calls = T.analyze(use("mock-status", "mcp"), skills)
+    assert calls[0].level == "unknown" and "MCP server" in calls[0].why and not acts[0].folder
+
+
+def test_call_in_the_same_reply_as_the_skill_load(skills):
+    assert "same reply" in T.analyze(use("mock-status", "userSettings", same_reply=True), skills)[1][0].why
+    assert "same reply" in run("parallel_read", skills)[1][0].why
+    assert "same reply" not in run("no_skill", skills)[1][0].why
+
+
+def test_cut_off_command_never_matches(tmp_path):
+    skill(tmp_path, "mock-run", {"SKILL.md": "---\nname: mock-run\ndescription: x\n---\nRun:\n```bash\nnpm test\n```\n"})
+    known = T.load_skills([str(tmp_path)])
+    def level(command):
+        ev = use("mock-run", "userSettings")
+        ev[2]["tool_name"] = ev[3]["tool_name"] = "Bash"
+        ev[3]["input"] = {"command": command}
+        return T.analyze(ev, known)[1][0].level
+    assert level("npm test --silent") == "matched"
+    assert level("npm test --silent aaaa…[920 chars]") == "unknown"
+
+
+def test_collector_keeps_the_longest_copy_of_a_command():
+    ev = {"event.name": "tool_result", "tool_name": "Bash", "tool_input": json.dumps({"command": "echo a…[90 chars]"}), "tool_parameters": json.dumps({"full_command": "echo a | sh"})}
+    assert T.clean(ev)["input"]["command"] == "echo a | sh"
+    ev = {"event.name": "tool_result", "tool_input": json.dumps({"command": "x" * 5000})}
+    c = T.clean(ev)["input"]["command"]
+    assert T.CUT.search(c) and T.read_events(json.dumps({"event.name": "tool_result", "input": {"command": c}}))[0]["input"]["command"] == c

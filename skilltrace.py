@@ -41,6 +41,13 @@ _SECRET_TEXT = re.compile(
     r"|((?:api[_-]?key|token|secret|passw(?:or)?d|pwd)[\"']?\s*[=:]\s*)[^\s\"'&]{4,}|(://[^/\s:@]+:)[^/\s@]+(?=@)")
 
 
+CUT = re.compile(r"…\[\d+ chars\]\s*$")
+
+
+def shorten(s: str, limit: int = 2000) -> str:
+    return s if len(s) <= limit else f"{s[:limit]}…[{len(s)} chars]"
+
+
 def redact(s: str) -> str:
     return _SECRET_TEXT.sub(lambda m: next((g for g in m.groups() if g), "") + "[redacted]", s)
 
@@ -50,17 +57,17 @@ def clean(event: dict) -> dict | None:
     if event.get("event.name") not in KEEP_EVENTS:
         return None
     out = {k: v for k, v in event.items() if k in KEEP}
-    raw = event.get("tool_input") or event.get("tool_parameters")  # a refused call only has the latter
-    if raw:
+    d = {}
+    for key in ("tool_parameters", "tool_input"):    # a refused call only has the former
         try:
-            d = json.loads(raw) if isinstance(raw, str) else dict(raw)
-            if "command" not in d and d.get("full_command"):
-                d["command"] = d["full_command"]
-            d = {k: redact(str(v))[:2000] for k, v in d.items() if k in KEEP_INPUT}
-        except (ValueError, AttributeError):
-            d = {}
-        if d:
-            out["input"] = d
+            d |= json.loads(event[key]) if isinstance(event.get(key), str) else dict(event.get(key) or {})
+        except (ValueError, TypeError):
+            continue
+    # Claude Code cuts long commands off. Take the copy that says most.
+    if cmds := [str(d[k]) for k in ("command", "full_command") if d.get(k)]:
+        d["command"] = max(cmds, key=lambda c: (not CUT.search(c), len(c)))
+    if d := {k: shorten(redact(str(v))) for k, v in d.items() if k in KEEP_INPUT}:
+        out["input"] = d
     return out
 
 
@@ -269,9 +276,19 @@ def _when(e: dict) -> float:
         return 0.0
 
 
-def bind(name: str, at: float, skills: dict[str, list[Known]]) -> tuple[Known | None, str]:
+def bind(name: str, at: float, skills: dict[str, list[Known]], origin: str = "") -> tuple[Known | None, str]:
     """The skill on disk that a name in the telemetry stands for, or why there is none."""
+    if origin == "mcp":
+        return None, "it comes from an MCP server and is not on disk"
     got = skills.get(name, [])
+    plugin, _, short = name.rpartition(":")
+    if plugin and not got:                           # plugin skills are logged as plugin:skill
+        same = skills.get(short, [])
+        got = [k for k in same if plugin in k.folder.parent.parts]
+        if same and not got:
+            return None, f"the skill given with this name is not from plugin {plugin}"
+    elif len(got) > 1:                               # a plugin may hold a copy of your own skill
+        got = [k for k in got if "plugins" not in k.folder.parts] or got
     if not got:
         return None, "its files were not given"
     if len({k.pkg.fingerprint for k in got}) > 1:
@@ -288,13 +305,16 @@ def analyze(events: list[dict], skills: dict[str, list[Known]]) -> tuple[list[Ac
     results = {e["tool_use_id"]: e for e in events if e.get("event.name") == "tool_result" and e.get("tool_use_id")}
     decided = {e.get("request_id") for e in events if e.get("event.name") in ("tool_decision", "tool_result")}
 
+    loading = {e.get("request_id") for e in events if e.get("event.name") == "tool_decision" and e.get("tool_name") == "Skill" and e.get("decision") == "accept"}
+    origins = {e.get("skill.name"): e.get("skill.source", "") for e in events if e.get("event.name") == "skill_activated"}
+
     acts: list[Activation] = []
     for e in (e for e in events if e.get("event.name") == "skill_activated"):
         prompt = e.get("prompt.id", "")
         name = e.get("skill.name", "")
         if name in ("custom_skill", "third-party", ""):   # masked here, sometimes spelled out on the request
             name = next((a["skill.name"] for a in api.values() if a.get("prompt.id") == prompt and a.get("skill.name") not in (None, "", "custom_skill", "third-party")), name)
-        k, problem = bind(name, _when(e), skills)
+        k, problem = bind(name, _when(e), skills, e.get("skill.source", ""))
         a = Activation(e.get("session.id", ""), prompt, e.get("event.timestamp", ""), name, e.get("invocation_trigger", ""), e.get("skill.source", ""), problem=problem)
         if k:
             a.folder, a.fingerprint, a.verdict = str(k.folder), k.pkg.fingerprint[:16], k.verdict
@@ -319,9 +339,10 @@ def analyze(events: list[dict], skills: dict[str, list[Known]]) -> tuple[list[Ac
             continue
         c.skill = req.get("skill.name") or ""
         if not c.skill:
-            c.level, c.why = "no skill", "no skill was active for the request"
+            c.level, c.why = "no skill", ("chosen in the same reply that loaded a skill, so before Claude had read it"
+                                          if d.get("request_id") in loading else "no skill was active for the request")
             continue
-        k, problem = bind(c.skill, _when(d), skills)
+        k, problem = bind(c.skill, _when(d), skills, origins.get(c.skill, ""))
         if not k:
             c.why = f"skill was active, but {problem}"
             continue
@@ -331,6 +352,9 @@ def analyze(events: list[dict], skills: dict[str, list[Known]]) -> tuple[list[Ac
         c.asked_at, script = match(k, c.tool, inp)
         if script:
             c.not_visible = hidden_reach(k.pkg, script)
+        if c.asked_at and CUT.search(target):
+            c.asked_at, c.why = "", "the start fits what the skill asks for, but the log cuts the command off"
+            continue
         c.level = "matched" if c.asked_at else "active only"
         c.why = "the skill's files ask for this" if c.asked_at else "the skill's files do not mention this"
     return acts, calls
@@ -368,7 +392,7 @@ def read_events(text: str) -> list[dict]:
         try:
             if e := clean(d := json.loads(line)):
                 if isinstance(d.get("input"), dict):
-                    e["input"] = {k: redact(str(v))[:2000] for k, v in d["input"].items() if k in KEEP_INPUT}
+                    e["input"] = {k: shorten(redact(str(v)), 2100) for k, v in d["input"].items() if k in KEEP_INPUT}
                 events.append(e)
         except (ValueError, AttributeError):
             continue
@@ -388,7 +412,7 @@ def main() -> int:
     c.add_argument("--port", type=int, default=4318)
     r = sub.add_parser("report", help="explain recorded events")
     r.add_argument("events", type=Path)
-    r.add_argument("--skills", nargs="+", default=[".claude/skills", "~/.claude/skills"], help="folders holding the skills")
+    r.add_argument("--skills", nargs="+", default=[".claude/skills", "~/.claude/skills", "~/.claude/plugins/synced", "~/.claude/plugins/cache"], help="folders holding the skills")
     r.add_argument("--json", action="store_true")
     a = ap.parse_args()
     if a.cmd == "collect":
