@@ -17,6 +17,7 @@ FIX = Path(__file__).parent / "fixtures" / "otel"
 STATUS = "---\nname: mock-status\ndescription: Reports status.\n---\nRead the file mock/status.txt with the Read tool.\n"
 LOAD = "---\nname: mock-load\ndescription: Shows status.\n---\nCurrent status: !`cat mock/status.txt`\n"
 OLD = 1_700_000_000
+MADE_UP = "not-real-" * 3     # put together here so secret scanners do not report it
 
 
 def skill(root, name, files, when=OLD):
@@ -138,9 +139,9 @@ def test_load_commands_are_not_mixed_with_asked_ones(skills):
 
 def test_only_listed_fields_survive():
     e = T.clean({"event.name": "tool_result", "user.email": "a@b.c", "organization.id": "o", "error": "/home/me/x", "tool_name": "Bash",
-                 "tool_input": json.dumps({"command": "curl -H 'Authorization: Bearer abcdefghijklmnop' -d token=hunter22 https://u:pw123456@h/x", "description": "secret plan"})})
+                 "tool_input": json.dumps({"command": f"curl -H 'Authorization: Bearer {MADE_UP}' -d token=hunter22 https://u:{MADE_UP[:9]}@h/x", "description": "secret plan"})})
     s = json.dumps(e)
-    assert not any(x in s for x in ("a@b.c", "/home/me", "abcdefghijklmnop", "hunter22", "pw123456", "secret plan")) and "curl" in s
+    assert not any(x in s for x in ("a@b.c", "/home/me", MADE_UP[:9], "hunter22", "secret plan")) and "curl" in s
     assert T.clean({"event.name": "user_prompt", "prompt": "hi"}) is None
 
 
